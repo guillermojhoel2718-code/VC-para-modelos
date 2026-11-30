@@ -395,6 +395,54 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
   - Visor embebido para documentos y planos PDF con barra de herramientas, opción "Abrir en pestaña nueva", retorno a la lista y codificación de nombres con espacios y tildes mediante `encodeURIComponent`.
   - Integración en `build-portable.mjs` de la ejecución preliminar de `sync-content.mjs`, garantizando que los archivos >50 MB excluidos de Git sí se incorporen en el paquete portable para funcionamiento autónomo.
 
+## Fase 8 — Gestos con una mano, estética ASCII y carrusel 3D (2026-11-30)
+
+### Tarea T-12 — Control con una mano (pellizco = zoom) y eventos para carrusel
+**Responsable:** `AG-01`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Migración a interacción con una sola mano (`numHands: 1`) en `hand-controls.js` y `gesture-state.js`.
+  - Rotación 3D mediante mano abierta y movimiento del centro de la palma (`palmCenter`).
+  - Zoom 3D continuo mediante pellizco índice–pulgar (`pinchRatio`: juntar dedos aleja, separar dedos acerca) con histéresis de entrada/salida.
+  - Temporizador de inactividad de 5 s sin mano para reanudar la autorrotación orbital suave.
+  - Soporte de modos `setMode("model" | "carousel")` y `getMode()`.
+  - Detección de gestos dinámicos en modo carrusel emitidos vía callback `onGesture`:
+    - `{ type: "swipe", direction: "left" | "right" }`: Deslizamiento horizontal rápido para alternar tarjetas.
+    - `{ type: "pinch-tap" }`: Pellizco breve (≤500 ms) para abrir la tarjeta activa.
+  - Actualización de `hand-overlay.js` para dibujar esqueleto óseo, línea de pellizco entre pulgar e índice y badge indicador del gesto.
+  - `sync-content.mjs`: Exclusión automática de `logo chichimecas.png` del archivo `documentos.json`.
+  - Pruebas unitarias actualizadas y aprobadas en `tests/gesture-state.test.mjs` y `tests/hand-overlay.test.mjs`.
+
+### Tarea T-13 — Interfaz ASCII verde, menú desplegable, carrusel cilíndrico y logo
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Integración del logotipo oficial en `app/public/brand/logo-chichimecas.png` en la cabecera.
+  - Rediseño de identidad visual: fondo casi negro verdoso (#060d0a / #0b1612), superficies #0f1f19, acentos verde neón (#39ff88) y tipografía monoespaciada de sistema.
+  - Módulo `ascii-fx.js`:
+    - Fondo ASCII 2D ondulante sutil detrás del canvas WebGL (a ~15 fps, pausado en segundo plano y respetando `prefers-reduced-motion`).
+    - Pantalla de carga con muestreo de luminancia en tiempo real sobre el logotipo para convertirlo en arte ASCII y barra de progreso tipo terminal.
+    - Efecto de decodificación progresiva de caracteres (scramble/glitch) en títulos al cambiar de vista.
+  - Menú desplegable único accesible ("Menú ▾") para modelos y documentación con navegación por teclado y escape con tecla Esc.
+  - Icono flotante "Centrar vista" dentro del visor 3D en sustitución del botón en la barra superior.
+  - Botón de cámara flotante junto al recuadro de la webcam que inicia en estado apagado ("Activar cámara").
+  - Módulo `carousel.js`: Carrusel 3D cilíndrico con perspectiva CSS para Planos y Documentos, con tarjeta frontal nítida y tarjetas laterales atenuadas, compatible con rueda de ratón, flechas, arrastre y clics directos.
+
+### Tarea T-14 — Verificación integrada, documentación y cierre de versión
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Ejecución y validación de suite completa: `gesture-state.test.mjs`, `hand-overlay.test.mjs`, compilación de producción con Vite (`npm run build`) y auditoría offline (`check-offline.mjs`, 0 dependencias externas / CDNs).
+  - Verificación en navegador en tiempo real con servidor dev y portable (`serve.mjs` con soporte de variable de entorno `PORT` para evitar conflictos):
+    - Transición fluida de pantalla de carga ASCII → modelo Complejo y conmutación con Edificio de Educación desde el menú desplegable.
+    - Navegación cilíndrica del carrusel en Planos y Documentos: avance y retroceso con flechas y rueda, apertura de visores PDF embebidos e imágenes en diálogo modal, y salida limpia mediante tecla Esc y botón de cierre ×.
+    - Simulación de gestos mediante callback `onGesture` (`swipe` left/right y `pinch-tap`) y verificación de cambio bidireccional de `setMode("model" | "carousel")`.
+    - Guía de gestos dinámica con etiquetas "MODO 3D" / "MODO CARRUSEL" y resaltado en tiempo real según el estado de la mano.
+    - Comprobación de robustez de cámara: estado inicial apagado, detección de hardware real o recuperación ante `NotReadableError: Device in use` sin bloquear la interacción con el mouse.
+    - Medición de rendimiento en modo debug (`?debug=1`): 60 FPS estables (16.7 ms).
+  - Generación y comprobación funcional del paquete portable (`npm run build:portable`) y apertura de documentos PDF bajo solicitudes Range (HTTP 206).
+  - Actualización exhaustiva de `AGENTS.md`, `CLAUDE.md` y `harness.md` con mapa de propiedad y contratos de API vigentes al 2026-11-30.
+
 ## Estado de tareas
 
 | Tarea | Descripción | Responsable | Estado |
@@ -417,6 +465,9 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
 | `Fase 6` | Pipeline GLB Meshopt, paquete portable y suite de tests | `AG-01` / `AG-02` | Completada |
 | `Fase 7 (T-7)` | Ciclo de cámara on/off, corrección MediaPipe, overlay 2D y sync-content | `AG-01` | Completada |
 | `Fase 7 (T-8)` | Navegación resiliente, fix Failed to fetch, guía gestos, visor PDF y sync portable | `AG-02` | Completada |
+| `Fase 8 (T-12)` | Gestos con 1 mano (pellizco = zoom), eventos carrusel (swipe, pinch-tap) y sync logo | `AG-01` | Completada |
+| `Fase 8 (T-13)` | Interfaz verde oscura ASCII, menú desplegable, carrusel 3D cilíndrico y logo oficial | `AG-02` | Completada |
+| `Fase 8 (T-14)` | Verificación integrada, pruebas en navegador, build portable y docs | `AG-02` | Completada |
 | `I5.1` | Prueba integral con webcam física en entorno real | `CL-01` / Usuario | Pendiente (hardware usuario) |
 | `I5.2` | Grabación de video demostrativo de respaldo | `CL-01` / Usuario | Pendiente (a cargo de usuario) |
 

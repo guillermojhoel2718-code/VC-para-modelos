@@ -2,8 +2,8 @@ import * as THREE from "three";
 import { createCamera, createCameraControls } from "./camera-controls.js";
 import { createModelSelector } from "./model-selector.js";
 import * as modelLoader from "./model-loader.js";
+import { createAsciiBackground } from "./ascii-fx.js";
 
-const SCENE_BG_COLOR = 0x1e293b;
 const INITIAL_MODEL_KEY = "complejo";
 
 // Estado global de la aplicación
@@ -13,6 +13,7 @@ let renderer = null;
 let cameraControls = null;
 let handController = null;
 let ui = null;
+let asciiBg = null;
 
 let activeModel = null;
 let activeModelKey = null;
@@ -38,10 +39,11 @@ function createFpsWidget() {
     fpsWidget.style.zIndex = "9999";
     fpsWidget.style.padding = "4px 8px";
     fpsWidget.style.background = "rgba(0, 0, 0, 0.75)";
-    fpsWidget.style.color = "#4ade80";
-    fpsWidget.style.fontFamily = "monospace";
+    fpsWidget.style.color = "#39ff88";
+    fpsWidget.style.fontFamily = '"Cascadia Mono", Consolas, monospace';
     fpsWidget.style.fontSize = "12px";
     fpsWidget.style.borderRadius = "4px";
+    fpsWidget.style.border = "1px solid rgba(57, 255, 136, 0.3)";
     fpsWidget.style.pointerEvents = "none";
     fpsWidget.textContent = "FPS: --";
     document.body.appendChild(fpsWidget);
@@ -65,10 +67,10 @@ function getSceneContainer() {
 }
 
 function setupLights(targetScene) {
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
     targetScene.add(ambientLight);
 
-    const hemisphereLight = new THREE.HemisphereLight(0xf5f9ff, 0x334155, 0.65);
+    const hemisphereLight = new THREE.HemisphereLight(0xf5f9ff, 0x1f382f, 0.65);
     hemisphereLight.position.set(0, 30, 0);
     targetScene.add(hemisphereLight);
 
@@ -210,6 +212,9 @@ async function toggleCamera() {
                 ? handController.isRunning()
                 : true;
             ui?.setCameraActive?.(nowRunning);
+            if (!nowRunning) {
+                ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
+            }
         } catch (error) {
             console.error("Error al iniciar cámara:", error);
             ui?.setCameraActive?.(false);
@@ -226,6 +231,16 @@ async function toggleCamera() {
  */
 function handleReturnToModel() {
     isPageVisible = true;
+    asciiBg?.resume?.();
+
+    if (handController && typeof handController.setMode === "function") {
+        try {
+            handController.setMode("model");
+        } catch (e) {
+            console.warn("Aviso al restaurar modo de gestos:", e);
+        }
+    }
+
     requestAnimationFrame(() => {
         const container = getSceneContainer();
         handleResize(container);
@@ -237,12 +252,29 @@ function handleReturnToModel() {
     });
 }
 
+function handleSectionChange(section) {
+    const mode = section === "modelo" ? "model" : "carousel";
+    if (handController && typeof handController.setMode === "function") {
+        try {
+            handController.setMode(mode);
+        } catch (e) {
+            console.warn("Aviso al cambiar modo de gestos:", e);
+        }
+    }
+
+    if (section === "modelo") {
+        asciiBg?.resume?.();
+    } else {
+        asciiBg?.pause?.();
+    }
+}
+
 async function initUIIntegration() {
     let uiModule = null;
     try {
         uiModule = await import("./ui.js");
-    } catch {
-        // ui.js aún no existe o no está disponible, se usa fallback abajo
+    } catch (err) {
+        console.warn("No se pudo cargar ui.js dinámicamente:", err);
     }
 
     if (uiModule && typeof uiModule.initUI === "function") {
@@ -251,7 +283,8 @@ async function initUIIntegration() {
                 onSelectModel: (key) => switchModel(key),
                 onStartCamera: () => toggleCamera(),
                 onResetCamera: () => cameraControls?.reset?.(),
-                onReturnToModel: () => handleReturnToModel()
+                onReturnToModel: () => handleReturnToModel(),
+                onSectionChange: (section) => handleSectionChange(section)
             });
             return;
         } catch (error) {
@@ -261,7 +294,7 @@ async function initUIIntegration() {
 
     // Fallback tolerante si ui.js no existe
     const fallbackSelector = createModelSelector({
-        container: document.getElementById("model-selector"),
+        container: document.getElementById("model-selector") || undefined,
         initialModelKey: INITIAL_MODEL_KEY,
         onSelectModel: (config) => switchModel(config.key)
     });
@@ -284,7 +317,7 @@ async function initUIIntegration() {
 
     ui = {
         setActiveModel(key) {
-            fallbackSelector.setActiveKey(key);
+            fallbackSelector?.setActiveKey?.(key);
         },
         setLoading(progress) {
             if (loadingPanel) {
@@ -297,7 +330,7 @@ async function initUIIntegration() {
                     }
                 }
             }
-            fallbackSelector.setLoading(progress !== null && progress !== undefined);
+            fallbackSelector?.setLoading?.(progress !== null && progress !== undefined);
         },
         setHandStatus(statusObj) {
             if (!statusEl) return;
@@ -327,8 +360,28 @@ async function initUIIntegration() {
                 startCamBtn.disabled = false;
             }
         },
-        showSection() {}
+        showSection() {},
+        nextCarousel() {},
+        prevCarousel() {},
+        openCurrentCarousel() {},
+        isDetailOpen: () => false,
+        getMode: () => "model"
     };
+}
+
+function handleGesture(gesture) {
+    if (!gesture || typeof gesture !== "object") return;
+    if (ui?.isDetailOpen?.()) return;
+
+    if (gesture.type === "swipe") {
+        if (gesture.direction === "left") {
+            ui?.nextCarousel?.();
+        } else if (gesture.direction === "right") {
+            ui?.prevCarousel?.();
+        }
+    } else if (gesture.type === "pinch-tap") {
+        ui?.openCurrentCarousel?.();
+    }
 }
 
 async function initHandController() {
@@ -346,11 +399,21 @@ async function initHandController() {
                 overlayCanvas,
                 onStatus: (status) => {
                     ui?.setHandStatus?.(status);
-                }
+                },
+                onGesture: handleGesture
             });
 
             if (activeModel) {
                 handController.setObject?.(activeModel);
+            }
+
+            if (typeof handController.setMode === "function") {
+                const currentMode = ui?.getMode?.() || "model";
+                try {
+                    handController.setMode(currentMode);
+                } catch (e) {
+                    console.warn("Aviso al fijar modo de gestos:", e);
+                }
             }
         }
     } catch (error) {
@@ -367,6 +430,7 @@ function handleResize(container) {
     renderer.setSize(width, height);
     const dpr = window.devicePixelRatio || 1;
     renderer.setPixelRatio(Math.min(dpr, 1.5));
+    asciiBg?.resize?.();
 }
 
 function renderLoop(now) {
@@ -417,7 +481,7 @@ async function init() {
     const height = container.clientHeight || window.innerHeight;
 
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(SCENE_BG_COLOR);
+    scene.background = null; // Transparente para permitir visualizar el fondo ASCII
 
     setupLights(scene);
 
@@ -426,13 +490,18 @@ async function init() {
 
     renderer = new THREE.WebGLRenderer({
         powerPreference: "high-performance",
-        antialias: dpr <= 1
+        antialias: dpr <= 1,
+        alpha: true
     });
     renderer.setPixelRatio(Math.min(dpr, 1.5));
     renderer.setSize(width, height);
+    renderer.setClearColor(0x000000, 0);
     renderer.shadowMap.enabled = false;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
+
+    // Inicializar el fondo ASCII sutil detrás del canvas WebGL
+    asciiBg = createAsciiBackground(container);
 
     cameraControls = createCameraControls(camera, renderer.domElement);
 
@@ -445,11 +514,16 @@ async function init() {
         isUserInteracting = false;
     });
 
-    // Pausa del render cuando la pestaña está oculta y reanudación al volver
+    // Pausa del render y del fondo ASCII cuando la pestaña está oculta
     document.addEventListener("visibilitychange", () => {
         isPageVisible = !document.hidden;
         if (isPageVisible) {
+            if (ui?.getMode?.() === "model") {
+                asciiBg?.resume?.();
+            }
             ensureRenderLoop();
+        } else {
+            asciiBg?.pause?.();
         }
     });
 
@@ -462,7 +536,7 @@ async function init() {
     // Iniciar bucle de renderizado
     ensureRenderLoop();
 
-    // Integración tolerante de UI y hand-controls
+    // Integración de UI y hand-controls
     await initUIIntegration();
     await initHandController();
 
@@ -475,9 +549,13 @@ async function init() {
         camera,
         renderer,
         cameraControls,
+        asciiBg,
+        ui,
         getHandController: () => handController,
         getActiveModel: () => activeModel,
-        switchModel
+        switchModel,
+        onGesture: handleGesture,
+        handleGesture
     };
 }
 

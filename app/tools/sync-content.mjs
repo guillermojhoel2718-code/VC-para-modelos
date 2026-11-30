@@ -106,6 +106,12 @@ function syncFolder(sourceDir, targetDir, jsonFilename, categoryLabel) {
             console.log(`  [AL DÍA]   ${entry.name} (${sizeMB} MB)`);
         }
 
+        // Excluir archivos que contengan "logo" del JSON descriptor (son assets de interfaz, no documentos)
+        if (jsonFilename === "documentos.json" && entry.name.toLowerCase().includes("logo")) {
+            console.log(`  [EXCLUIDO DE ${jsonFilename}] ${entry.name}`);
+            continue;
+        }
+
         const tipo = ext === ".pdf" ? "pdf" : "imagen";
         const titulo = deriveTitle(entry.name);
 

@@ -103,7 +103,7 @@ import { exec } from "node:child_process";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 5173;
+const PORT = Number(process.env.PORT) || 5173;
 const HOST = "127.0.0.1";
 const STATIC_ROOT = path.resolve(__dirname, "app");
 

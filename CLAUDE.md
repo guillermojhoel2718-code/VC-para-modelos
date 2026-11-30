@@ -3,22 +3,29 @@
 ## Estado actual (actualizado 2026-11-30)
 
 - **Qué funciona:**
-  - Carga y visualización 3D fluida de Complejo (maqueta general) y Edificio de Educación (detalle).
+  - Carga y visualización 3D fluida de Complejo (maqueta general) y Edificio de Educación (detalle) con Three.js.
   - Modelos optimizados en formato GLB con compresión Meshopt (~18 MB totales, carga en ~70 ms) con respaldo automático en FBX.
   - Rotación y órbita completas con mouse (OrbitControls con límites de inclinación para no cruzar el suelo).
-  - Control de manos mediante MediaPipe Hand Landmarker: rotación con 1 mano, zoom con 2 manos, rotación automática tras 5 s sin manos.
-  - Botón de cámara que alterna dinámicamente "Activar cámara" ↔ "Apagar cámara" con recuperación automática ante errores.
-  - Overlay de landmarks y esqueleto óseo en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
-  - Guía visual interactiva de reglas de gestos junto a la webcam con resaltado dinámico de la regla activa.
+  - Control de visión por computadora con UNA SOLA MANO (`numHands: 1`) mediante MediaPipe Hand Landmarker:
+    - **Rotación:** Mano abierta + mover desplaza la vista orbital.
+    - **Zoom:** Pellizco índice–pulgar continuo (juntar aleja, separar acerca).
+    - **Autorrotación:** Giro automático suave tras 5 s de inactividad sin mano.
+    - **Modo carrusel:** Deslizamiento rápido (swipe `left` / `right`) navega tarjetas; pellizco breve (`pinch-tap`) abre la tarjeta activa.
+  - Estética visual verde oscura sobria con acentos neón (#39ff88), fondo ASCII 2D ondulante sutil (`ascii-fx.js`) detrás del canvas WebGL y pantalla de carga con el logo oficial decodificado en arte ASCII con barra de terminal.
+  - Menú desplegable único accesible ("Menú ▾") para modelos y documentación, e icono flotante "Centrar vista" dentro del visor 3D.
+  - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
+  - Botón de cámara flotante junto a la webcam que alterna "Activar cámara" ↔ "Apagar cámara", inicia apagado y se recupera con gracia ante errores (`NotReadableError: Device in use`).
+  - Overlay de landmarks de 21 puntos, esqueleto óseo y línea de pellizco en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
+  - Guía visual interactiva de reglas de gestos adaptativa según el modo ("MODO 3D" vs "MODO CARRUSEL") con resaltado dinámico de la regla activa.
   - Navegación bidireccional limpia: "Volver al modelo", "Complejo" y "Edificio de Educación" siempre regresan al visor 3D, redimensionan el canvas y reanudan el render sin destruir el contexto WebGL.
   - Secciones de Documentos y Planos leídas dinámicamente desde `documentos.json` y `planos.json`:
-    - PDFs con visor embebido interactivo, botón "Abrir en pestaña nueva" y "Volver a la lista".
-    - Planos/imágenes con diálogo modal ampliado.
+    - PDFs con visor embebido interactivo, botón "Abrir en pestaña nueva" y "Volver al carrusel".
+    - Diálogo modal ampliado para imágenes de planos.
     - Manejo seguro de espacios y caracteres acentuados con `encodeURIComponent`.
-  - Generador de paquete portable (`npm run build:portable`) 100% offline con servidor HTTP nativo (`serve.mjs`), soporte Range requests (HTTP 206), CORS y lanzador Windows (`iniciar.bat`).
-  - Sincronización automática de contenidos (`npm run sync-content`) que detecta y excluye de Git archivos >50 MB, asegurando que sí se incluyan en el paquete portable.
+  - Generador de paquete portable (`npm run build:portable`) 100% offline con servidor HTTP nativo (`serve.mjs`), soporte de variable `PORT`, Range requests (HTTP 206), CORS y lanzador Windows (`iniciar.bat`).
+  - Sincronización automática de contenidos (`npm run sync-content`) que detecta y excluye de Git archivos >50 MB, asegurando su inclusión en el paquete portable y omitiendo el logo de `documentos.json`.
 - **Qué está pendiente:**
-  - Prueba I5.1 con webcam física real en hardware del usuario final (en sandbox/agentes la cámara física arroja `NotReadableError: Device in use`, validada mediante simulación de stream).
+  - Prueba I5.1 con webcam física real en hardware del usuario final.
   - Grabación del video demostrativo I5.2 a cargo del usuario (`respaldo/video_demo.mp4`).
 
 ### Mapa de archivos de `app/` y propiedad por agente
@@ -26,6 +33,8 @@
 - **AG-02 (Ingeniero de interacción, interfaz y portabilidad):**
   - `app/src/main.js` (coordinación de escena, ciclo de render, resize, integración)
   - `app/src/ui.js` (gestión de interfaz, estados, visor de PDFs/planos y guía)
+  - `app/src/ascii-fx.js` (efectos ASCII: fondo ondulante, muestreo de logo, decodificación de texto y barra de terminal)
+  - `app/src/carousel.js` (carrusel 3D cilíndrico para planos y documentos)
   - `app/index.html` y `app/src/styles.css` (marcado y estilos)
   - `app/src/camera-controls.js` (OrbitControls, transiciones suaves y framing)
   - `app/src/model-selector.js` (selector modular de modelos)
@@ -46,11 +55,17 @@
 
 ### Contratos de API entre módulos
 
-- `createHandController({ video, camera, controls, onStatus, overlayCanvas })`:
-  - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), dispose() }`.
-  - `onStatus`: callback que recibe `{ state: "idle"|"loading"|"no-hand"|"one-hand"|"two-hands"|"error", message: string }`.
-- `initUI({ onSelectModel, onStartCamera, onResetCamera, onReturnToModel })`:
-  - Retorna: `{ setActiveModel(key), setLoading(progress), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg), showSection(section) }`.
+- `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })`:
+  - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), dispose() }`.
+  - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "zooming" | "carousel" | "error"`.
+  - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }` y `{ type: "pinch-tap" }`.
+  - `setMode(mode)`: fija `"model"` o `"carousel"`.
+- `initUI({ onSelectModel, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:
+  - Retorna: `{ setActiveModel(key), setLoading(progress), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), isDetailOpen(), getMode() }`.
+- `loadModel(key, { onProgress, configOverride })` / `disposeModel(object3d)`:
+  - Carga el GLB optimizado con Meshopt; si falla recurre al FBX. Normaliza Z-UP a Y-UP, centra en origen y apoya en Y=0.
+- Descriptores `documentos.json` y `planos.json`:
+  - Formato: `[{ "titulo": string, "archivo": string, "tipo": "pdf" | "imagen", "tamanoMB": number }]`.
 - `loadModel(key, { onProgress, configOverride })` / `disposeModel(object3d)`:
   - Carga el GLB optimizado con Meshopt; si falla recurre al FBX. Normaliza Z-UP a Y-UP, centra en origen y apoya en Y=0.
 - Descriptores `documentos.json` y `planos.json`:
