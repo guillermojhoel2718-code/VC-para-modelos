@@ -11,18 +11,27 @@ export const GESTURE_SETTINGS = Object.freeze({
 
 export function palmCenter(landmarks) {
     const indices = [0, 5, 9, 13, 17];
-    return indices.reduce((center, index) => ({
-        x: center.x + landmarks[index].x / indices.length,
-        y: center.y + landmarks[index].y / indices.length
-    }), { x: 0, y: 0 });
+    return indices.reduce((center, index) => {
+        const pt = landmarks?.[index];
+        const px = Number.isFinite(pt?.x) ? pt.x : 0;
+        const py = Number.isFinite(pt?.y) ? pt.y : 0;
+        return {
+            x: center.x + px / indices.length,
+            y: center.y + py / indices.length
+        };
+    }, { x: 0, y: 0 });
 }
 
 export function smoothValue(current, target, rate, deltaSeconds) {
-    const factor = 1 - Math.exp(-Math.max(0, rate) * Math.max(0, deltaSeconds));
-    return current + (target - current) * factor;
+    const c = Number.isFinite(current) ? current : 0;
+    const t = Number.isFinite(target) ? target : 0;
+    const dt = Number.isFinite(deltaSeconds) ? Math.max(0, deltaSeconds) : 0;
+    const factor = 1 - Math.exp(-Math.max(0, rate) * dt);
+    return c + (t - c) * factor;
 }
 
 export function applyDeadZone(value, deadZone = GESTURE_SETTINGS.ROTATION_DEAD_ZONE) {
+    if (!Number.isFinite(value)) return 0;
     return Math.abs(value) <= deadZone ? 0 : value;
 }
 
@@ -38,12 +47,13 @@ export function createGestureState() {
 
     return {
         update({ hands = [], deltaSeconds = 0, currentRotationX = rotationX, currentRotationY = rotationY } = {}) {
-            const dt = Math.max(0, deltaSeconds);
-            const nextMode = hands.length >= 2 ? "two-hands" : hands.length === 1 ? "one-hand" : "no-hand";
+            const dt = Number.isFinite(deltaSeconds) ? Math.max(0, deltaSeconds) : 0;
+            const validHands = Array.isArray(hands) ? hands.filter((h) => Array.isArray(h) && h.length > 0) : [];
+            const nextMode = validHands.length >= 2 ? "two-hands" : validHands.length === 1 ? "one-hand" : "no-hand";
             const changed = nextMode !== mode;
             mode = nextMode;
-            rotationX = currentRotationX;
-            rotationY = currentRotationY;
+            rotationX = Number.isFinite(currentRotationX) ? currentRotationX : 0;
+            rotationY = Number.isFinite(currentRotationY) ? currentRotationY : 0;
 
             if (mode === "no-hand") {
                 noHandSeconds += dt;
@@ -56,7 +66,7 @@ export function createGestureState() {
             noHandSeconds = 0;
             autoRotateAmount = smoothValue(autoRotateAmount, 0, GESTURE_SETTINGS.AUTO_ROTATE_RAMP, dt);
             if (mode === "one-hand") {
-                const nextPalm = palmCenter(hands[0]);
+                const nextPalm = palmCenter(validHands[0]);
                 let dx = 0;
                 let dy = 0;
                 if (!changed && previousPalm) {
@@ -68,11 +78,17 @@ export function createGestureState() {
                 rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY;
                 rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY;
             } else {
-                const first = palmCenter(hands[0]);
-                const second = palmCenter(hands[1]);
-                const distance = Math.hypot(first.x - second.x, first.y - second.y);
-                if (changed || initialHandDistance === null) initialHandDistance = Math.max(distance, 0.001);
-                zoomRatio = initialHandDistance / Math.max(distance, 0.001);
+                const first = palmCenter(validHands[0]);
+                const second = palmCenter(validHands[1]);
+                const rawDistance = Math.hypot(first.x - second.x, first.y - second.y);
+                const distance = Number.isFinite(rawDistance) && rawDistance > 0.001 ? rawDistance : 0.001;
+                if (changed || initialHandDistance === null || !Number.isFinite(initialHandDistance)) {
+                    initialHandDistance = distance;
+                }
+                zoomRatio = initialHandDistance / distance;
+                if (!Number.isFinite(zoomRatio) || zoomRatio <= 0) {
+                    zoomRatio = 1;
+                }
                 previousPalm = null;
             }
 
@@ -86,6 +102,8 @@ export function createGestureState() {
             previousPalm = null;
             initialHandDistance = null;
             zoomRatio = 1;
+            rotationX = 0;
+            rotationY = 0;
         }
     };
 }

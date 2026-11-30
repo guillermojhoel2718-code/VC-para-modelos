@@ -9,6 +9,7 @@
     "preview": "vite preview --port 5173",
     "setup": "node tools/setup-assets.mjs",
     "convert-models": "node tools/convert-models.mjs",
+    "sync-content": "node tools/sync-content.mjs",
     "build:portable": "node tools/build-portable.mjs"
   },
   "dependencies": {

@@ -1,1 +1,62 @@
-[]
+[
+  {
+    "titulo": "Albañileria, carpinteria y herreria",
+    "archivo": "Albañileria, carpinteria y herreria.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 15.57
+  },
+  {
+    "titulo": "Estructuras Final",
+    "archivo": "estructuras_final.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 13.62
+  },
+  {
+    "titulo": "Instalaciones DINAL",
+    "archivo": "Instalaciones_DINAL.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 5.75
+  },
+  {
+    "titulo": "Instalaciones IHS BN",
+    "archivo": "INSTALACIONES IHS BN.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 2.71
+  },
+  {
+    "titulo": "Instalaciones IHS Color",
+    "archivo": "INSTALACIONES IHS COLOR.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 5.6
+  },
+  {
+    "titulo": "Kerry",
+    "archivo": "KERRY.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 11.95
+  },
+  {
+    "titulo": "Mobiliario urtbano",
+    "archivo": "Mobiliario urtbano.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 2.26
+  },
+  {
+    "titulo": "Plano Acabados Final Color",
+    "archivo": "PLANO ACABADOS_FINAL COLOR.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 17.2
+  },
+  {
+    "titulo": "TT Centro Comunitario Planos de Arquitectura",
+    "archivo": "TT_CENTRO COMUNITARIO_PLANOS DE ARQUITECTURA.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 10.29
+  },
+  {
+    "titulo": "TT Ed Educación Canceleria Herrería Albañilería",
+    "archivo": "TT_ED_EDUCACIÓN_CANCELERIA_HERRERÍA_ALBAÑILERÍA.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 11.98
+  }
+]

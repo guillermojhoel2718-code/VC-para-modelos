@@ -371,3 +371,52 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
   - Implementación de la interfaz de usuario modular y responsiva (`ui.js` y `styles.css`).
   - Navegación entre vistas, barra de progreso y estado de detección.
   - Estructuración de las secciones de Planos (`planos.json`) y Documentos (`documentos.json`).
+
+## Fase 7 — Correcciones de usabilidad (2026-11-30)
+
+### Tarea T-7 — Corrección de cámara, MediaPipe, overlay y sincronización de contenidos
+**Responsable:** `AG-01`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Control de ciclo de vida de cámara on/off idempotente en `hand-controls.js`.
+  - Causa raíz de fallo MediaPipe resuelta: prevención de propagación de `NaN` a `camera.position`, garantía de timestamps monótonos para `detectForVideo`, fallback asíncrono GPU -> CPU y manejo de error por dispositivo ocupado (`NotReadableError`).
+  - Renderizado en tiempo real de 21 landmarks y conexiones en `hand-overlay.js` coordinado con espejo CSS.
+  - Sincronizador de contenido `sync-content.mjs`: copia idempotente, descriptores JSON enriquecidos y detección/alerta de archivos >50 MB ignorados por Git.
+
+### Tarea T-8 — Navegación resiliente, Failed to fetch, guía de gestos, visor embebido y paquete portable
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Navegación fluida: "Volver al modelo" y botones de selector ("Complejo", "Edificio de Educación") regresan al visor 3D, redimensionan el viewport y reanudan el bucle de render sin destruir el contexto WebGL.
+  - Causa raíz de "Failed to fetch" corregida: resolución de rutas contra base URL en `resolveModelUrl()`, soporte de solicitudes HTTP Range (206) en `serve.mjs`, cabeceras CORS universales y normalización case-insensitive de rutas en Windows.
+  - Alternancia dinámica del botón `#start-camera` ("Activar cámara" ↔ "Apagar cámara") con recuperación automática al estado inactivo ante excepciones de `getUserMedia`.
+  - Guía visual interactiva de reglas de gestos (`#gesture-guide`) con resaltado dinámico de la regla activa y panel de webcam ampliado.
+  - Superposición geométrica exacta de `<canvas id="hand-overlay">` sobre `<video id="webcam">` con `pointer-events: none` y reflejo CSS idéntico.
+  - Visor embebido para documentos y planos PDF con barra de herramientas, opción "Abrir en pestaña nueva", retorno a la lista y codificación de nombres con espacios y tildes mediante `encodeURIComponent`.
+  - Integración en `build-portable.mjs` de la ejecución preliminar de `sync-content.mjs`, garantizando que los archivos >50 MB excluidos de Git sí se incorporen en el paquete portable para funcionamiento autónomo.
+
+## Estado de tareas
+
+| Tarea | Descripción | Responsable | Estado |
+|---|---|---|---|
+| `H0.1` | Crear estructura de carpetas y documentación base | `CL-01` | Completada |
+| `H0.2` | Clonar y analizar repositorio base de referencia | `CL-01` | Completada |
+| `A1.1` | Copiar y normalizar modelos FBX | `AG-01` | Completada |
+| `A1.2` | Implementar carga FBXLoader con fallback | `AG-01` | Completada |
+| `A1.3` | Ajustar escala, centrado y orientación Z-UP a Y-UP | `AG-01` | Completada |
+| `A2.1` | Implementar rotación con mouse y límites de inclinación | `AG-02` | Completada |
+| `A2.2` | Rotación con una mano vía MediaPipe | `CX-01` / `AG-01` | Completada |
+| `A2.3` | Zoom con dos manos y suavizado exponencial | `CX-01` / `AG-01` | Completada |
+| `A2.4` | Rotación automática lenta tras 5 s de inactividad | `AG-02` / `AG-01` | Completada |
+| `A3.1` | Selector visual de modelos en toolbar | `AG-02` | Completada |
+| `A3.2` | Carga bajo demanda sin solapamiento de modelos | `AG-01` / `AG-02` | Completada |
+| `C4.1` | Interfaz base, layout responsivo y barra de estado | `CX-02` | Completada |
+| `C4.2` | Sección de planos con visualización modal | `CX-02` / `AG-02` | Completada |
+| `C4.3` | Sección de documentos con visor embebido de PDF | `CX-02` / `AG-02` | Completada |
+| `C4.4` | Verificación offline 100% y paquete portable | `AG-02` | Completada |
+| `Fase 6` | Pipeline GLB Meshopt, paquete portable y suite de tests | `AG-01` / `AG-02` | Completada |
+| `Fase 7 (T-7)` | Ciclo de cámara on/off, corrección MediaPipe, overlay 2D y sync-content | `AG-01` | Completada |
+| `Fase 7 (T-8)` | Navegación resiliente, fix Failed to fetch, guía gestos, visor PDF y sync portable | `AG-02` | Completada |
+| `I5.1` | Prueba integral con webcam física en entorno real | `CL-01` / Usuario | Pendiente (hardware usuario) |
+| `I5.2` | Grabación de video demostrativo de respaldo | `CL-01` / Usuario | Pendiente (a cargo de usuario) |
+

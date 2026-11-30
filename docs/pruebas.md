@@ -279,3 +279,80 @@
 - Salida: `To https://github.com/guillermojhoel2718-code/VC-para-modelos.git * [new branch] main -> main` (Código de salida: 0).
 - Estado: Exitoso sin incidencias.
 
+---
+
+## 2026-11-30 — Corrección de Cámara, MediaPipe, Overlay y Sincronización de Contenido (AG-01)
+
+**Archivos creados o modificados:**
+- `app/src/hand-controls.js` (ciclo start/stop idempotente, timestamps monótonos, fallback GPU->CPU, protección total contra NaN)
+- `app/src/gesture-state.js` (manejo defensivo de deltas, ratios de zoom finitos y protección ante NaN)
+- `app/src/hand-overlay.js` (nuevo módulo de renderizado canvas 2D de 21 landmarks, conexiones y etiquetas de gesto)
+- `app/tests/hand-overlay.test.mjs` (pruebas unitarias de redimensionado, trazado de arcos/líneas y limpieza)
+- `app/tests/gesture-state.test.mjs` (pruebas ampliadas de zoom con dos manos y resiliencia ante NaN/null)
+- `app/tools/sync-content.mjs` (script de sincronización de documentos/planos, generación de JSON y alerta >50 MB)
+- `app/package.json` (agregado script `"sync-content": "node tools/sync-content.mjs"`)
+- `app/public/documentos/` y `app/public/planos/` (sincronizados 4 documentos y 10 planos con sus respectivos JSON)
+- `.gitignore` (exclusión específica del PDF de 55.51 MB)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Comando / Entorno | Resultado | Detalle / Evidencia |
+|---|---|---|---|
+| Comprobación sintáctica | `node --check` en 6 archivos JS/MJS | OK | Código 0 en `hand-controls.js`, `gesture-state.js`, `hand-overlay.js`, `sync-content.mjs` y suites de test |
+| Test unitario de gestos | `node app/tests/gesture-state.test.mjs` | OK | Simulación completa OK: una mano, rotación, autorrotación a 5s, dos manos (zoom) y resiliencia a NaN |
+| Test unitario de overlay | `node app/tests/hand-overlay.test.mjs` | OK | 21 conexiones validadas, redimensionado dinámico, dibujo de nodos/arcos y limpieza |
+| Compilación Vite | `npm run build` en `app/` | OK | 25 módulos compilados en 880 ms sin warnings ni errores |
+| Sincronización de contenido | `npm run sync-content` | OK | 4 documentos y 10 planos copiados; descriptores `documentos.json` y `planos.json` generados con tipo y tamanoMB |
+| Idempotencia de sincronización | Segunda ejecución de `sync-content.mjs` | OK | 0 archivos copiados, 14 archivos marcados `[AL DÍA]` |
+| Detección de archivos > 50 MB | Script `sync-content.mjs` | OK | Detectado `Memorias Estructura_Centro de Desarrollo Comunitario Integral.pdf` (55.51 MB) |
+| Exclusión en Git | `git status` | OK | PDF de 55.51 MB ignorado por Git; los restantes 13 archivos se detectan listos para seguimiento |
+| Carga de MediaPipe en runtime | Deska Runtime Browser `http://localhost:5173/` | OK | `FilesetResolver` y `HandLandmarker` instanciados con delegado GPU en ~3 s |
+| Validación de cámara física | Evaluación de `getUserMedia` en navegador | AVISO (esperado) | El dispositivo físico arrojó `NotReadableError: Device in use` por bloqueo de hardware en el host |
+| Simulación webcam y ciclo start/stop | `canvas.captureStream(30)` en runtime | OK | `start()` -> `isRunning() = true`, `stop()` -> `isRunning() = false`, tracks `ended`, estado `"idle"` |
+| Reanudación / Reutilización | Segundo `start()` tras `stop()` | OK | Cámara reanudada sin re-descargar MediaPipe, llamada concurrente ignorada limpiamente |
+| Estabilidad continua y protección mouse | 100 cuadros continuos con deltas variables | OK | 0 excepciones en update (`frameErrors: 0`), `cameraHasNaN: false`, `controls.enabled: true` |
+
+**Resultado:** Todos los errores corregidos y requisitos completados satisfactoriamente.
+
+---
+
+## 2026-11-30 — Navegación Resiliente, Causa Raíz "Failed to fetch", Guía de Gestos, Visor Embebido y Portable (AG-02)
+
+**Archivos creados o modificados:**
+- `app/src/main.js` (navegación sin destruir visor, `resolveModelUrl` con base relativa, toggle de cámara con `isRunning`, `handleReturnToModel` con resize y render)
+- `app/src/ui.js` (navegación reactiva, guía visual de gestos, visor embebido de PDF con barra de herramientas, codificación con `encodeURIComponent`, diálogo modal de planos)
+- `app/index.html` (contenedor `.webcam-container`, `<canvas id="hand-overlay">`, guía de gestos `#gesture-guide` y botón `#start-camera`)
+- `app/src/styles.css` (estilos de guía visual de gestos, superposición exacta del overlay sobre webcam con espejo CSS, visor embebido y tarjetas de documentos)
+- `app/tools/build-portable.mjs` y `portable/serve.mjs` (paso previo con `sync-content.mjs`, soporte HTTP Range 206, CORS y normalización de rutas Windows)
+- `CLAUDE.md`, `AGENTS.md` y `harness.md` (documentación actualizada con estado real, mapa de propiedad, contratos y comandos)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Entorno / Comando | Resultado | Detalle / Evidencia |
+|---|---|---|---|
+| Comprobación sintáctica | `node --check` en 8 archivos de `app/src/` | OK | Código 0 en `camera-controls.js`, `gesture-state.js`, `hand-controls.js`, `hand-overlay.js`, `main.js`, `model-loader.js`, `model-selector.js`, `ui.js` |
+| Test unitario de gestos | `node app/tests/gesture-state.test.mjs` | OK | Simulación completa OK: una mano, rotación, autorrotación a 5s, zoom 2 manos |
+| Test unitario de overlay | `node app/tests/hand-overlay.test.mjs` | OK | 21 conexiones validadas, redimensionado dinámico, dibujo de nodos/arcos |
+| Compilación Vite | `npm run build` en `app/` | OK | 25 módulos compilados en 572 ms hacia `app/dist/` |
+| Verificación offline | `node app/tools/check-offline.mjs` | OK | 0 referencias a CDNs externos; 100% autónomo y offline |
+| Generación portable | `npm run build:portable` | OK | `sync-content` ejecutado previamente, exclusión de FBX por GLB, generación de `serve.mjs` e `iniciar.bat` |
+| Inclusión de archivos >50 MB | `build-portable.mjs` a `portable/app/` | OK | `Memorias Estructura...pdf` (58.2 MB) copiado exitosamente a `portable/app/documentos/` |
+| Navegador Dev: Carga Complejo | `http://localhost:5173/` | OK | Modelo Complejo GLB renderizado en canvas de 1020x921 px |
+| Navegador Dev: Documentos y PDF | `preview_evaluate` | OK | 4 tarjetas cargadas, apertura de visor embebido con src `/documentos/Descriptiva%20de%20Acabados%20_Centro.pdf` |
+| Navegador Dev: Volver al modelo | Clic en "Volver al modelo" | OK | `#scene` visible, `#content-section` oculto, canvas reajustado (1020x921) y render loop activo |
+| Navegador Dev: Carga Educación | Clic en "Edificio de Educación" | OK | Modelo Educación GLB cargado sin error "Failed to fetch", format `glb` |
+| Navegador Dev: Planos y retorno | Clic en "Planos" -> Clic en "Complejo" | OK | 10 planos cargados; selector en header regresa directo al visor 3D y carga Complejo |
+| Navegador Dev: Cámara toggle | Clic en `#start-camera` | OK | Alternancia de texto y recuperación limpia de estado |
+| Navegador Dev: Consola | Inspección en runtime | OK | 0 errores en consola |
+| Navegador Portable: Complejo | `http://127.0.0.1:5173/` con `serve.mjs` | OK | Servidor HTTP nativo sirvió Complejo GLB, canvas visible (1020x921) |
+| Navegador Portable: Documentos y PDF | `preview_evaluate` | OK | 4 tarjetas, visor embebido con src `./documentos/Descriptiva%20de%20Acabados%20_Centro.pdf`, Range HTTP 206 |
+| Navegador Portable: Volver al modelo | Clic en "Volver al modelo" | OK | `#scene` visible, canvas 1020x921, render loop reanudado sin destruir visor |
+| Navegador Portable: Carga Educación | Clic en "Edificio de Educación" | OK | Educación GLB cargado exitosamente en `127.0.0.1:5173` sin "Failed to fetch" |
+| Navegador Portable: Planos y retorno | Clic en "Planos" -> Clic en "Complejo" | OK | 10 planos renderizados, retorno directo a maqueta 3D Complejo |
+| Navegador Portable: Cámara toggle | `#start-camera` (start -> stop) | OK | Clic 1: "Iniciando cámara…" -> "Apagar cámara" (activo); Clic 2: "Activar cámara" (inactivo) |
+| Navegador Portable: Consola | Inspección en runtime | OK | 0 errores en consola |
+
+**Resultado:** Todos los requisitos del usuario y casos de prueba completados exitosamente.
+
+
+

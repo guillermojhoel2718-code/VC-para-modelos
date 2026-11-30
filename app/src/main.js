@@ -19,6 +19,7 @@ let activeModelKey = null;
 let currentLoadRequestId = 0;
 let isUserInteracting = false;
 let isPageVisible = !document.hidden;
+let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
 
 // Medidor ligero de FPS (activado con ?debug=1)
@@ -95,10 +96,28 @@ function disposeModelSafe(modelObj) {
     }
 }
 
+/**
+ * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
+ * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
+ */
+function resolveModelUrl(rawPath) {
+    if (!rawPath) return rawPath;
+    const clean = rawPath.startsWith("/") ? rawPath.slice(1) : rawPath;
+    const base = import.meta.env.BASE_URL || "./";
+    return new URL(clean, new URL(base, window.location.href)).href;
+}
+
 async function loadModelWithFallback(key, { onProgress } = {}) {
     const loaderFn = Reflect.get(modelLoader, "loadModel") || modelLoader.loadFbxModel;
     if (typeof loaderFn === "function") {
-        return await loaderFn(key, { onProgress });
+        const baseConfig = modelLoader.MODEL_CONFIGS?.[key];
+        const configOverride = baseConfig ? {
+            glbPath: resolveModelUrl(baseConfig.glbPath),
+            fbxPath: resolveModelUrl(baseConfig.fbxPath),
+            path: resolveModelUrl(baseConfig.path)
+        } : undefined;
+
+        return await loaderFn(key, { onProgress, configOverride });
     }
     throw new Error(`No se encontró función de carga para el modelo "${key}" en model-loader.js`);
 }
@@ -156,23 +175,66 @@ async function switchModel(key) {
     }
 }
 
-async function startCamera() {
-    const video = document.getElementById("webcam");
-    if (!video) return;
-
+/**
+ * Alterna el estado de la cámara entre encendida y apagada usando el contrato
+ * de handController (start / stop / isRunning).
+ */
+async function toggleCamera() {
     if (!handController) {
         await initHandController();
     }
 
-    if (handController) {
+    if (!handController) {
+        ui?.showError?.("No se pudo inicializar el controlador de manos");
+        return;
+    }
+
+    const isRunning = typeof handController.isRunning === "function"
+        ? handController.isRunning()
+        : false;
+
+    if (isRunning) {
+        // Apagar cámara
+        try {
+            handController.stop?.();
+        } catch (error) {
+            console.warn("Aviso al detener controlador de manos:", error);
+        }
+        ui?.setCameraActive?.(false);
+    } else {
+        // Activar cámara
+        ui?.setCameraLoading?.(true);
         try {
             await handController.start();
-            video.dataset.active = "true";
+            const nowRunning = typeof handController.isRunning === "function"
+                ? handController.isRunning()
+                : true;
+            ui?.setCameraActive?.(nowRunning);
         } catch (error) {
             console.error("Error al iniciar cámara:", error);
+            ui?.setCameraActive?.(false);
             ui?.showError?.(`Error de cámara: ${error?.message || error}`);
+        } finally {
+            ui?.setCameraLoading?.(false);
         }
     }
+}
+
+/**
+ * Callback ejecutado al regresar al modelo desde Documentos o Planos:
+ * redimensiona canvas, reajusta cámara a objeto activo y reanuda render loop.
+ */
+function handleReturnToModel() {
+    isPageVisible = true;
+    requestAnimationFrame(() => {
+        const container = getSceneContainer();
+        handleResize(container);
+        if (activeModel && cameraControls) {
+            cameraControls.fitToObject(activeModel);
+        }
+        lastFrameTime = performance.now();
+        ensureRenderLoop();
+    });
 }
 
 async function initUIIntegration() {
@@ -187,8 +249,9 @@ async function initUIIntegration() {
         try {
             ui = uiModule.initUI({
                 onSelectModel: (key) => switchModel(key),
-                onStartCamera: () => startCamera(),
-                onResetCamera: () => cameraControls?.reset?.()
+                onStartCamera: () => toggleCamera(),
+                onResetCamera: () => cameraControls?.reset?.(),
+                onReturnToModel: () => handleReturnToModel()
             });
             return;
         } catch (error) {
@@ -216,7 +279,7 @@ async function initUIIntegration() {
     }
 
     if (startCamBtn) {
-        startCamBtn.addEventListener("click", () => startCamera());
+        startCamBtn.addEventListener("click", () => toggleCamera());
     }
 
     ui = {
@@ -241,10 +304,27 @@ async function initUIIntegration() {
             if (statusObj?.state) statusEl.dataset.state = statusObj.state;
             if (statusText && statusObj?.message) statusText.textContent = statusObj.message;
         },
+        setCameraActive(active) {
+            if (startCamBtn) {
+                startCamBtn.textContent = active ? "Apagar cámara" : "Activar cámara";
+                startCamBtn.classList.toggle("is-active", Boolean(active));
+            }
+        },
+        setCameraLoading(loading) {
+            if (startCamBtn) {
+                startCamBtn.disabled = Boolean(loading);
+                if (loading) startCamBtn.textContent = "Iniciando cámara…";
+            }
+        },
         showError(msg) {
             if (cameraError) {
                 cameraError.hidden = false;
                 cameraError.textContent = msg;
+            }
+            if (startCamBtn) {
+                startCamBtn.textContent = "Activar cámara";
+                startCamBtn.classList.remove("is-active");
+                startCamBtn.disabled = false;
             }
         },
         showSection() {}
@@ -253,6 +333,7 @@ async function initUIIntegration() {
 
 async function initHandController() {
     const video = document.getElementById("webcam");
+    const overlayCanvas = document.getElementById("hand-overlay");
     if (!video || !cameraControls) return;
 
     try {
@@ -262,6 +343,7 @@ async function initHandController() {
                 video,
                 camera,
                 controls: cameraControls.controls,
+                overlayCanvas,
                 onStatus: (status) => {
                     ui?.setHandStatus?.(status);
                 }
@@ -288,15 +370,24 @@ function handleResize(container) {
 }
 
 function renderLoop(now) {
-    if (!isPageVisible) return;
+    if (!isPageVisible) {
+        isRenderLoopRunning = false;
+        return;
+    }
+    isRenderLoopRunning = true;
     requestAnimationFrame(renderLoop);
 
     const deltaSeconds = Math.min((now - lastFrameTime) / 1000, 0.1);
     lastFrameTime = now;
 
-    // Actualizar controlador de manos antes de los controles de cámara
+    // Actualizar controlador de manos con try/catch: un error de gestos nunca
+    // debe detener el loop de renderizado ni la navegación con el mouse.
     if (handController) {
-        handController.update(deltaSeconds);
+        try {
+            handController.update(deltaSeconds);
+        } catch (handError) {
+            console.error("Error en handController.update:", handError);
+        }
     }
 
     // La rotación automática lenta debe pausarse mientras el usuario usa el mouse y reanudarse después
@@ -309,6 +400,14 @@ function renderLoop(now) {
 
     if (isDebugMode) {
         updateFps(now);
+    }
+}
+
+function ensureRenderLoop() {
+    if (!isRenderLoopRunning && isPageVisible) {
+        isRenderLoopRunning = true;
+        lastFrameTime = performance.now();
+        requestAnimationFrame(renderLoop);
     }
 }
 
@@ -346,12 +445,11 @@ async function init() {
         isUserInteracting = false;
     });
 
-    // Pausa del render cuando la pestaña está oculta
+    // Pausa del render cuando la pestaña está oculta y reanudación al volver
     document.addEventListener("visibilitychange", () => {
         isPageVisible = !document.hidden;
         if (isPageVisible) {
-            lastFrameTime = performance.now();
-            requestAnimationFrame(renderLoop);
+            ensureRenderLoop();
         }
     });
 
@@ -362,7 +460,7 @@ async function init() {
     }
 
     // Iniciar bucle de renderizado
-    requestAnimationFrame(renderLoop);
+    ensureRenderLoop();
 
     // Integración tolerante de UI y hand-controls
     await initUIIntegration();

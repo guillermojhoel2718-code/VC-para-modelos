@@ -41,7 +41,24 @@
     <span class="status-dot" aria-hidden="true"></span><span class="status-text">Sin mano · girando automáticamente</span>
   </p>
   <aside class="camera-panel" aria-label="Vista de cámara">
-    <video id="webcam" autoplay playsinline muted aria-label="Vista de la cámara"></video>
+    <div id="gesture-guide" class="gesture-guide" hidden aria-label="Guía de gestos">
+      <div class="gesture-rule" data-rule="one-hand">
+        <span class="rule-icon" aria-hidden="true">☝</span>
+        <span class="rule-text"><strong>1 mano:</strong> mover para rotar</span>
+      </div>
+      <div class="gesture-rule" data-rule="two-hands">
+        <span class="rule-icon" aria-hidden="true">🙌</span>
+        <span class="rule-text"><strong>2 manos:</strong> separar = acercar / juntar = alejar</span>
+      </div>
+      <div class="gesture-rule" data-rule="no-hand">
+        <span class="rule-icon" aria-hidden="true">🔄</span>
+        <span class="rule-text"><strong>Sin mano 5 s:</strong> giro automático</span>
+      </div>
+    </div>
+    <div class="webcam-container">
+      <video id="webcam" autoplay playsinline muted aria-label="Vista de la cámara"></video>
+      <canvas id="hand-overlay" aria-hidden="true"></canvas>
+    </div>
     <p id="camera-error" class="camera-error" role="alert" hidden>La cámara no está disponible. Puedes explorar el modelo con el mouse.</p>
   </aside>
   <dialog id="image-viewer" class="image-viewer" aria-label="Vista ampliada del plano">

@@ -1,1 +1,26 @@
-[]
+[
+  {
+    "titulo": "Descriptiva de Acabados Centro",
+    "archivo": "Descriptiva de Acabados _Centro.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 43.58
+  },
+  {
+    "titulo": "Memoria arquitectonica descriptiva",
+    "archivo": "Memoria arquitectonica descriptiva.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 43.84
+  },
+  {
+    "titulo": "Memoria arquitectonica descriptiva - MSI",
+    "archivo": "Memoria arquitectonica descriptiva-MSI.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 43.84
+  },
+  {
+    "titulo": "Memorias Estructura Centro de Desarrollo Comunitario Integral",
+    "archivo": "Memorias Estructura_Centro de Desarrollo Comunitario Integral.pdf",
+    "tipo": "pdf",
+    "tamanoMB": 55.51
+  }
+]

@@ -70,3 +70,52 @@
   - `app/tools/check-offline.mjs`: escanea recursivamente `dist/` en busca de URLs de CDNs externos (`jsdelivr`, `unpkg`, `googleapis`, `cdnjs`, etc.) y falla con código 1 si existen referencias remotas.
   - `portable/serve.mjs`: servidor estático HTTP con la biblioteca nativa `node:http` (cero dependencias externas), tipos MIME completos (.wasm, .glb, .task, .fbx, etc.), soporte HEAD/GET, prevención de path traversal, escucha en `127.0.0.1:5173` (contexto seguro requerido para webcam) y apertura automática del navegador.
   - `portable/iniciar.bat`: lanzador Windows por doble clic que detecta `portable\node\node.exe`, en su defecto el Node.js del sistema, o muestra instrucciones claras en pantalla.
+
+## 2026-11-30 — Corrección de Cámara, MediaPipe, Overlay y Sincronización de Contenido (AG-01)
+
+- **D-022:** Corrección integral de `app/src/hand-controls.js` y `app/src/gesture-state.js`:
+  - **Causa raíz identificada del fallo de cámara/MediaPipe y rotación con mouse:**
+    1) Ausencia de idempotencia y control de estado en `start()`: al invocar `start()` con la cámara ya abierta o en concurrencia, `getUserMedia` fallaba con `NotReadableError` ("Device in use") y lanzaba la excepción `"No se pudo iniciar la cámara o MediaPipe"`.
+    2) Propagación de valores no finitos / NaN a `camera.position`: ante deltas sin validar o ratios nulos, las coordenadas de la cámara se corrompían con `NaN`, congelando `OrbitControls` y anulando de forma permanente la interacción con el mouse.
+    3) Errores por timestamp no monótono en MediaPipe `detectForVideo`: se implementó un reloj monotónico estrictamente creciente `Math.max(lastMonotonicTimestamp + 1, Math.round(now))`.
+    4) Falta de aislamiento ante fallos de GPU: ante errores en el delegado GPU de MediaPipe, se conmuta de fondo y de forma asíncrona al delegado CPU sin bloquear el ciclo de renderizado de Three.js.
+    5) Envoltorio global de `update(dt)` en bloque `try / catch`: ante cualquier error inesperado de visión, se reporta estado `error`, se llama a `stop()` limpiamente y se garantiza `controls.enabled = true` para que el mouse nunca deje de responder.
+- **D-023:** Nuevo contrato del controlador de manos y ciclo de vida:
+  - `createHandController({ video, camera, controls, onStatus, overlayCanvas })`:
+    - `start()`: idempotente (reutiliza la promesa en curso o no hace nada si ya corre), inicializa `HandLandmarker` una sola vez y lo reutiliza entre inicios y detenciones.
+    - `stop()`: apaga las pistas de la webcam (`track.stop()`), libera `video.srcObject`, limpia el canvas del overlay, desactiva la autorrotación por gestos (`controls.autoRotate = false`, `autoRotateSpeed = 0`) y emite estado `"idle"`.
+    - `isRunning()`: expone booleano del estado activo.
+- **D-024:** Implementación de `app/src/hand-overlay.js`:
+  - Dibuja 21 landmarks y esqueleto óseo en canvas 2D superpuesto, sincronizando dinámicamente su resolución con `videoWidth`/`videoHeight`.
+  - Colores distintivos: Mano 1 en Cyan/Celeste (`#38bdf8`) y Mano 2 en Ámbar/Dorado (`#fbbf24`).
+  - Detección inteligente de reflejo CSS (`transform: scaleX(-1)`): si el canvas no está espejado por CSS invierte las coordenadas X, y si está espejado por CSS contra-refleja las etiquetas de texto mediante `ctx.scale(-1, 1)` para que las etiquetas "Rotar" y "Zoom" siempre se lean de izquierda a derecha.
+- **D-025:** Herramienta de sincronización de contenido (`app/tools/sync-content.mjs` y `npm run sync-content`):
+  - Sincroniza archivos `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp` desde `../documentos` y `../planos` hacia `app/public/documentos` y `app/public/planos`, copiando únicamente si el archivo cambió (comparación de tamaño y `mtimeMs`).
+  - Genera `documentos.json` y `planos.json` con metadatos extendidos: `titulo` legible, `archivo`, `tipo` (`"pdf"` | `"imagen"`) y `tamanoMB`.
+  - Detección y exclusión de archivos > 50 MB en `.gitignore`: se detectó `Memorias Estructura_Centro de Desarrollo Comunitario Integral.pdf` (55.51 MB) y se añadió a `.gitignore` para cumplir con las políticas de GitHub.
+
+## 2026-11-30 — Navegación Resiliente, Causa Raíz "Failed to fetch", Guía de Gestos y Visor Embebido (AG-02)
+
+- **D-026:** Navegación persistente sin destrucción del visor 3D:
+  - Se garantiza que el visor Three.js y su contexto WebGL nunca se destruyan al alternar entre el modelo 3D y las secciones de Documentos o Planos.
+  - La visibilidad se controla alternando el atributo `hidden` entre `#scene` y `#content-section`.
+  - Tanto el botón "Volver al modelo" como los botones de selector de modelo ("Complejo" y "Edificio de Educación") activan `showSection("modelo")`, invocan `onReturnToModel()` para redimensionar el canvas vía `handleResize()` y reanudan inmediatamente el bucle `renderLoop` mediante `ensureRenderLoop()`.
+- **D-027:** Diagnóstico y corrección de causa raíz de "Failed to fetch" en carga de modelos:
+  - **Causa raíz 1 (Resolución de rutas):** Las referencias absolutas directas (`/models/...`) no resolvían correctamente bajo prefijos de subruta o servidores con `base: "./"`. Se implementó `resolveModelUrl()` en `main.js` componiendo URLs canónicas contra `import.meta.env.BASE_URL` y la ubicación del documento.
+  - **Causa raíz 2 (Soporte HTTP Range 206 en servidor portable):** Para archivos binarios grandes (.glb) y documentos PDF, los navegadores emiten solicitudes con cabecera `Range: bytes=start-end`. El servidor `serve.mjs` anterior respondía con descargas completas sin cabeceras Range, provocando abortos de fetch. Se implementó soporte nativo de Range requests devolviendo HTTP 206 y streams parciales `fs.createReadStream(filePath, { start, end })`.
+  - **Causa raíz 3 (Normalización de rutas y CORS en Windows):** En `serve.mjs` se añadió soporte universal CORS (`Access-Control-Allow-Origin: *`) y se corrigió la prevención de path traversal para que sea case-insensitive en Windows, evitando bloqueos 403 espurios.
+- **D-028:** Control de cámara interactivo on/off y guía visual de gestos:
+  - El botón `#start-camera` conmuta de forma reactiva entre "Activar cámara" y "Apagar cámara" invocando `handController.start()`, `stop()` e `isRunning()`. Ante cualquier error de captura o denegación de permisos, se captura la excepción, se notifica al usuario y el botón vuelve al estado "Activar cámara".
+  - En el ciclo de render (`renderLoop`), la llamada a `handController.update(dt)` se protegió dentro de un bloque `try/catch` para asegurar que ningún error de visión interrumpa el renderizado 3D ni el control por mouse.
+  - Se incorporó la guía visual `#gesture-guide` con las tres reglas del sistema, resaltando en tiempo real con la clase `.is-active` la regla asociada al estado actual de `onStatus` ("one-hand", "two-hands", "no-hand").
+- **D-029:** Integración geométrica exacta de canvas overlay y webcam:
+  - El contenedor `.webcam-container` agrupa `<video id="webcam">` y `<canvas id="hand-overlay">` con posicionamiento absoluto compartido, relación de aspecto 4:3 y regla de espejo CSS sincronizada (`transform: scaleX(-1)`).
+  - El canvas cuenta con `pointer-events: none` y se entrega como `overlayCanvas` al inicializar `createHandController`, permitiendo el trazado en vivo de los 21 landmarks sin interferir con la interacción de la página.
+- **D-030:** Visor embebido para documentos y planos con tolerancia a codificación URI:
+  - Lectura de `documentos.json` y `planos.json` con metadatos de tamaño y tipo.
+  - Los archivos PDF se muestran en un visor embebido (`<iframe class="document-frame">`) con barra de herramientas que incluye "← Volver a la lista" y enlace directo "Abrir en pestaña nueva" (`target="_blank"`).
+  - Para los planos en imagen se mantiene la apertura en modal de alta resolución.
+  - Todas las rutas a archivos con espacios o caracteres con acento/eñe se codifican mediante `encodeURIComponent(item.archivo).replace(/%2F/g, "/")`.
+  - Se actualizó `build-portable.mjs` para ejecutar `sync-content.mjs` en el paso preliminar, garantizando que los archivos pesados (>50 MB) omitidos de Git sí se transfieran a la carpeta portable final.
+
+

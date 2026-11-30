@@ -18,6 +18,23 @@ console.log("==================================================");
 console.log("  Generador de Paquete Portable - Centro San Luis");
 console.log("==================================================");
 
+// 0. Sincronizar contenidos (planos y documentos) de forma tolerante si existe sync-content.mjs
+const syncContentPath = path.resolve(appDir, "tools/sync-content.mjs");
+if (fs.existsSync(syncContentPath)) {
+    console.log("\n[0/5] Sincronizando contenidos con sync-content.mjs...");
+    try {
+        execSync(`node "${syncContentPath}"`, {
+            cwd: appDir,
+            stdio: "inherit"
+        });
+        console.log("  sync-content.mjs finalizado exitosamente.");
+    } catch (err) {
+        console.warn("  [ADVERTENCIA] Error al ejecutar sync-content.mjs:", err.message);
+    }
+} else {
+    console.log("\n[0/5] sync-content.mjs no presente, continuando con la compilación.");
+}
+
 // 1. Ejecutar vite build
 console.log("\n[1/5] Ejecutando compilación con Vite...");
 execSync("npx vite build", {
@@ -101,6 +118,7 @@ const MIME_TYPES = {
     ".gltf": "model/gltf+json",
     ".fbx": "application/octet-stream",
     ".task": "application/octet-stream",
+    ".bin": "application/octet-stream",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -110,6 +128,17 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
+    // Cabeceras CORS universales
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "*");
+
+    if (req.method === "OPTIONS") {
+        res.writeHead(204);
+        res.end();
+        return;
+    }
+
     if (req.method !== "GET" && req.method !== "HEAD") {
         res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Method Not Allowed");
@@ -118,17 +147,25 @@ const server = http.createServer((req, res) => {
 
     try {
         const parsedUrl = new URL(req.url, \`http://\${HOST}:\${PORT}\`);
-        let reqPath = decodeURIComponent(parsedUrl.pathname);
-
-        if (reqPath.endsWith("/")) {
-            reqPath += "index.html";
+        let pathname = parsedUrl.pathname;
+        try {
+            pathname = decodeURIComponent(pathname);
+        } catch {
+            // usar pathname tal cual si la secuencia URI no es decodificable
         }
 
-        const normalizedPath = path.normalize(reqPath).replace(/^(\\\\.\\\\|[\\\\\\/])+/, "");
-        const filePath = path.join(STATIC_ROOT, normalizedPath);
+        if (pathname.endsWith("/")) {
+            pathname += "index.html";
+        }
 
-        // Protección contra path traversal
-        if (!filePath.startsWith(STATIC_ROOT)) {
+        let relativePath = pathname;
+        while (relativePath.startsWith("/") || relativePath.startsWith("\\\\")) {
+            relativePath = relativePath.slice(1);
+        }
+        const filePath = path.normalize(path.join(STATIC_ROOT, relativePath));
+
+        // Protección contra path traversal (comparación case-insensitive para Windows)
+        if (!filePath.toLowerCase().startsWith(STATIC_ROOT.toLowerCase())) {
             res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Forbidden");
             return;
@@ -143,12 +180,52 @@ const server = http.createServer((req, res) => {
 
             const ext = path.extname(filePath).toLowerCase();
             const contentType = MIME_TYPES[ext] || "application/octet-stream";
+            const range = req.headers.range;
+
+            // Soporte de solicitudes Range (HTTP 206) para visores de PDF, multimedia y modelos
+            if (range) {
+                const parts = range.replace(/bytes=/, "").split("-");
+                const start = parseInt(parts[0], 10);
+                const end = parts[1] ? parseInt(parts[1], 10) : stats.size - 1;
+
+                if (isNaN(start) || isNaN(end) || start >= stats.size || end >= stats.size || start > end) {
+                    res.writeHead(416, {
+                        "Content-Range": \`bytes */\${stats.size}\`,
+                        "Content-Type": "text/plain; charset=utf-8"
+                    });
+                    res.end("Range Not Satisfiable");
+                    return;
+                }
+
+                res.writeHead(206, {
+                    "Content-Range": \`bytes \${start}-\${end}/\${stats.size}\`,
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": (end - start) + 1,
+                    "Content-Type": contentType,
+                    "Cache-Control": "no-cache"
+                });
+
+                if (req.method === "HEAD") {
+                    res.end();
+                    return;
+                }
+
+                const stream = fs.createReadStream(filePath, { start, end });
+                stream.pipe(res);
+                stream.on("error", () => {
+                    if (!res.headersSent) {
+                        res.writeHead(500);
+                        res.end();
+                    }
+                });
+                return;
+            }
 
             res.writeHead(200, {
                 "Content-Type": contentType,
                 "Content-Length": stats.size,
-                "Cache-Control": "no-cache",
-                "Access-Control-Allow-Origin": "*"
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-cache"
             });
 
             if (req.method === "HEAD") {
@@ -169,6 +246,15 @@ const server = http.createServer((req, res) => {
     } catch (parseError) {
         res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Bad Request");
+    }
+});
+
+server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+        console.error(\`[ERROR] El puerto \${PORT} ya está en uso en \${HOST}.\`);
+        console.error("Detén el proceso que está usando el puerto antes de iniciar.");
+    } else {
+        console.error("Error del servidor portable:", err);
     }
 });
 

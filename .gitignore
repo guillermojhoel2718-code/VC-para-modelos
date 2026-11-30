@@ -20,6 +20,9 @@ repo-3d-view-model/
 /planos/
 /pyRevit/
 
+# Archivos sincronizados en app/public mayores a 50 MB (excluidos para GitHub)
+app/public/documentos/Memorias Estructura_Centro de Desarrollo Comunitario Integral.pdf
+
 # Logs del sistema y paquetes
 *.log
 npm-debug.log*
