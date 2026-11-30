@@ -1,0 +1,247 @@
+# Registro de pruebas
+
+## 2026-11-30 — H0.1 Crear estructura (CL-01)
+
+**Acciones**
+
+- Creadas: `docs/`, `app/public/models/complejo/`, `app/public/models/educacion/`, `app/public/planos/`, `app/public/documentos/`, `app/src/`.
+- No se copiaron ni tocaron los FBX (la copia corresponde a A1.1 / AG-01).
+
+**Integridad de FBX originales (SHA-256, antes y después: OK)**
+
+| Archivo | Tamaño | SHA-256 |
+|---|---|---|
+| `fbx_edificio_educacion/Z_DEMO_COMPLETO.fbx` | 108 384 240 B | `72276cc4a943f7e7968cfd6356ac99c5027ca5283ec37b071177f3cc148b7597` |
+| `fbx_edificio_educacion/Z_DEMO_EDUCACION_DETALLE.fbx` | 96 965 104 B | `7b45b9cea50c09e7ff13ee508b16aa6fed57d97a4b54c429ec932bd5f27f54ea` |
+
+**Criterios de aceptación**
+
+- [x] Las carpetas existen.
+- [x] Los FBX originales permanecen intactos (hashes verificados).
+- [x] Existen `CLAUDE.md`, `AGENTS.md` y `harness.md`.
+
+**Resultado:** H0.1 completada.
+
+---
+
+## 2026-11-30 — H0.2 Repositorio base (CL-01) — verificación del entorno
+
+**Estado previo:** el repositorio `shas45/3D-view-model` ya estaba clonado en `repo-3d-view-model/3D-view-model` (commit `d0efcf1`), sin cambios locales. No se re-clonó.
+
+**Entorno**
+
+- Node v26.13.0, npm 11.20.0
+- Dependencias locales: three 0.187.0, @mediapipe/tasks-vision 1.2.3, vite 8.3.8, express 5.3.0
+
+**Pruebas**
+
+| Prueba | Resultado |
+|---|---|
+| `npm install` | OK — 82 paquetes, 0 vulnerabilidades |
+| `npm run dev` | OK — Vite listo en ~1.8 s en `http://localhost:5173` |
+| HTTP `/`, `/script.js`, `/hand-controls.js`, `/style.css`, `/models/motherboard-levels.js` | 200 en todos |
+| Log del servidor | Sin errores |
+| Apertura visual en navegador | **Pendiente** — requiere verificación manual |
+| Permiso de webcam | **Pendiente** — requiere verificación manual |
+| Detección de mano | **Pendiente** — requiere verificación manual |
+
+**Observaciones (no corregidas, solo registradas)**
+
+1. `index.html` usa un import map que carga Three.js **0.170.0** y MediaPipe **0.10.14** desde `cdn.jsdelivr.net`, aunque `package.json` instala three 0.187.0 y tasks-vision 1.2.3. Hay discrepancia de versiones; la app base depende de internet.
+2. `hand-controls.js` descarga el WASM de MediaPipe desde jsDelivr y el modelo `hand_landmarker.task` desde `storage.googleapis.com`. Incumple la regla "sin CDN"; se atenderá en C4.4 (CX-02).
+3. Los FBX pesan ~108 MB y ~97 MB; es previsible un tiempo de carga alto con FBXLoader (relevante para A1.2 y la fase de optimización).
+
+**Resultado:** entorno preparado y servidor funcionando. H0.2 queda **parcial** hasta la prueba visual (navegador + webcam + mano).
+
+---
+
+## 2026-11-30 — Fase 1: A1.1, A1.2 y A1.3 (AG-01)
+
+### A1.1 — Copiar y normalizar FBX
+
+**Acciones**
+
+- Copiado `fbx_edificio_educacion/Z_DEMO_COMPLETO.fbx` → `app/public/models/complejo/centro_san_luis_complejo_v1.fbx`.
+- Copiado `fbx_edificio_educacion/Z_DEMO_EDUCACION_DETALLE.fbx` → `app/public/models/educacion/educacion_detalle_v1.fbx`.
+- Verificación de hashes SHA-256 (originales y copias idénticos):
+  - Complejo: `72276CC4A943F7E7968CFD6356AC99C5027CA5283EC37B071177F3CC148B7597`
+  - Educación: `7B45B9CEA50C09E7FF13EE508B16AA6FED57D97A4B54C429EC932BD5F27F54EA`
+
+### A1.2 y A1.3 — FBXLoader, escala, orientación y renderizado del complejo
+
+**Archivos creados**
+
+- `app/src/model-loader.js`
+- `app/src/main.js`
+
+**Inspección de geometría (FBXLoader + Three.js 0.187.0)**
+
+- Dimensiones originales: `[1130.36, 104.10, 1067.27]`, centro `[51.76, -0.81, -21.73]`, 8095 mallas, luz ambiental embebida (`0x808080`, intensidad 1).
+- Dimensiones normalizadas: `[18.0000, 1.6577, 16.9952]`, escala `0.015924`, centro `[0, 0.8289, 0]`, `min.y = 0`.
+
+**Pruebas ejecutadas**
+
+| Prueba | Entorno | Resultado |
+|---|---|---|
+| Transformación ES/Vite de `model-loader.js` y `main.js` | Vite 8.3.8 + Three 0.187.0 | OK |
+| Normalización de `centro_san_luis_complejo_v1.fbx` | Node + FBXLoader | OK (`size: [18, 1.6577, 16.9952]`, `center: [0, 0.8289, 0]`) |
+| Carga y renderizado en navegador + captura visual | Edge headless (WebGL/SwiftShader) + Vite | OK — complejo centrado, terreno y edificios visibles, `pageErrors: []` |
+| Rotación con mouse (`OrbitControls`) | Arrastre simulado vía CDP | OK — cámara rotó de `[10.576, 8.467, 12.045]` a `[-2.049, 4.96, 17.147]` |
+
+**Observaciones**
+
+- `FBXLoader` emite dos advertencias informativas propias del formato Revit (`Orthographic cameras not supported yet` y conversión automática `Z-UP -> Y-UP`); sin errores de carga ni de ejecución.
+- La prueba se realizó sirviendo `app/public` y `app/src` mediante Vite en memoria sin crear `app/public/index.html` (reservado a `AG-02` / `CX-02`).
+
+**Resultado:** Tareas A1.1, A1.2 y A1.3 completadas.
+
+---
+
+## 2026-11-30 — A2.1 Rotación con mouse y A3.1 Selector de modelos (AG-02)
+
+**Archivos creados**
+
+- `app/src/camera-controls.js`
+- `app/src/model-selector.js`
+- `app/src/main.js`
+- `app/public/index.html`
+
+**Verificaciones ejecutadas**
+
+| Prueba | Resultado |
+|---|---|
+| `node --check app/src/camera-controls.js` | OK (código de salida 0) |
+| `node --check app/src/model-selector.js` | OK (código de salida 0) |
+| `node --check app/src/main.js` | OK (código de salida 0) |
+| Revisión de ausencia de CDN en `app/public/index.html` | OK (sin CDN) |
+| Prueba visual en navegador (OrbitControls, carga de FBX, cambio entre Complejo y Edificio de Educación, rotación con gestos) | **Pendiente** — bloqueada hasta que `AG-01` complete A1.1/A1.2 (`app/public/models/...` y `app/src/model-loader.js`) y se defina la configuración de Vite/paquetes para `app/` |
+
+**Observaciones**
+
+1. No se modificaron archivos de MediaPipe ni del cargador de FBX ni los FBX originales.
+2. De acuerdo con la regla de `harness.md` ("Ningún agente debe declarar una tarea completa sin prueba visual"), A2.1 y A3.1 quedan **implementadas a nivel de código y validadas sintácticamente, pendientes de prueba visual** una vez que `AG-01` entregue `app/src/model-loader.js` y los modelos FBX en `app/public/models/`.
+
+## 2026-11-30 — Tareas A2.2, A2.3 y A2.4 (CX-01)
+
+**Archivos creados**
+
+- `app/src/hand-controls.js`
+- `app/src/gesture-state.js`
+- `app/tests/gesture-state.test.mjs`
+
+**Pruebas ejecutadas**
+
+| Prueba | Resultado |
+|---|---|
+| `node --check src/gesture-state.js` (desde `app/`) | OK |
+| `node --check src/hand-controls.js` (desde `app/`) | OK |
+| `node tests/gesture-state.test.mjs` (desde `app/`) | OK — mano quieta produce delta 0, mano en movimiento produce delta, se detiene al quedar quieta y tras 5 s activa `autoRotate` |
+| `npm run build` (desde `app/`) | OK — Vite compiló la aplicación |
+| Recursos locales MediaPipe (`app/public/mediapipe/wasm` y `hand_landmarker.task`) | Pendientes; no estaban presentes durante la comprobación |
+| Prueba visual con webcam, carga de modelo y consola | Pendiente hasta que estén disponibles los recursos locales de MediaPipe; no se descargó nada |
+
+**Resultado:** lógica de A2.2/A2.3/A2.4 implementada y validación no visual satisfactoria. La integración visual sigue pendiente; no declarar tareas completas hasta probar webcam, gestos y ausencia de mano en navegador.
+
+## 2026-11-30 — Tareas C4.1, C4.2 y C4.3 (CX-02)
+
+| Prueba | Resultado |
+|---|---|
+| `node --check app/src/ui.js` | OK |
+| Revisión de URLs externas en `app/index.html` | OK — sin URLs `http(s)` |
+| `npm run dev -- --host 127.0.0.1` desde `app/` | OK — Vite listo en `http://127.0.0.1:5173/` |
+| Inspección visual en navegador (Deska) | OK — título, controles de modelo, secciones y estado visibles; sin errores JavaScript en consola. Se observaron advertencias Three.js/FBXLoader y solicitudes MediaPipe externas de la integración existente, ajenas a estos archivos. |
+| Navegación interactiva de Planos/Documentos y webcam | Pendiente — `app/src/main.js` todavía no importa `initUI`; archivo fuera de los permitidos para CX-02. |
+| Catálogos vacíos | JSON `[]` creado para ambas secciones; renderizado visual pendiente de integrar `initUI`. |
+
+**Resultado:** interfaz y componentes C4.1–C4.3 implementados. Integración de callbacks y prueba interactiva integral quedan pendientes de la conexión de `initUI` desde `main.js`.
+
+---
+
+## 2026-11-30 — Fase 0, A1, A3.2 y Optimización de Rendimiento/GLB Meshopt (AG-01)
+
+**Archivos creados o actualizados:**
+- `app/package.json`
+- `app/package-lock.json`
+- `app/vite.config.js`
+- `app/tools/verify-originals.mjs`
+- `app/tools/setup-assets.mjs`
+- `app/tools/convert-models.mjs`
+- `app/src/model-loader.js`
+- `app/public/models/complejo/centro_san_luis_complejo_v1.glb`
+- `app/public/models/educacion/educacion_detalle_v1.glb`
+- `app/public/mediapipe/wasm/*`
+- `app/public/mediapipe/hand_landmarker.task`
+
+**Integridad de FBX originales (verificación continua con `tools/verify-originals.mjs`):**
+- `fbx_edificio_educacion/Z_DEMO_COMPLETO.fbx`: `72276cc4a943f7e7968cfd6356ac99c5027ca5283ec37b071177f3cc148b7597` (OK, intacto)
+- `fbx_edificio_educacion/Z_DEMO_EDUCACION_DETALLE.fbx`: `7b45b9cea50c09e7ff13ee508b16aa6fed57d97a4b54c429ec932bd5f27f54ea` (OK, intacto)
+
+**Métricas de compresión y tamaño de modelos:**
+
+| Modelo | Tamaño FBX original | Tamaño GLB optimizado (Meshopt) | Reducción | Meta (<20 MB) |
+|---|---|---|---|---|
+| Complejo General (`complejo`) | 103.36 MB (108,384,240 B) | **8.99 MB** (9,429,984 B) | **-91.3%** | CUMPLE (<10 MB) |
+| Edificio de Educación (`educacion`) | 92.47 MB (96,965,104 B) | **8.30 MB** (8,705,696 B) | **-91.0%** | CUMPLE (<10 MB) |
+
+**Métricas de velocidad de carga y parseo:**
+
+| Modelo | Tiempo de parseo FBX | Tiempo de parseo GLB Meshopt | Ganancia de velocidad |
+|---|---|---|---|
+| Complejo General | 6,846 ms (~6.85 s) | **69 ms** | **~99.2x más rápido** |
+| Edificio de Educación | 7,659 ms (~7.66 s) | **73 ms** | **~104.9x más rápido** |
+
+**Pruebas funcionales y de entorno:**
+
+| Prueba | Comando / Entorno | Resultado |
+|---|---|---|
+| Integridad de originales | `node tools/verify-originals.mjs` | OK — Hashes SHA-256 validados al 100% |
+| Configuración de assets y offline | `npm run setup` | OK — WASM copiados (4 archivos), `hand_landmarker.task` descargado (7.8 MB), hashes verificados |
+| Conversión repetible de modelos | `npm run convert-models` | OK — Genera ambos `.glb` optimizados sin errores en ~1 min |
+| Compilación de producción Vite | `npm run build` en `app/` | OK — Compilado en 472 ms sin errores de módulos ni tipos |
+| Servidor de desarrollo | `npm run dev` en `app/` | OK — Vite listo en puerto 5173 |
+| Carga en navegador en vivo | Deska Browser `http://localhost:5173/` | OK — `{"loaded": true, "modelKey": "complejo", "format": "glb"}` |
+| Errores en consola del navegador | Inspección de consola de runtime | OK — 0 errores de consola (`No recent console warnings/errors recorded`) |
+
+**Resultado:** Tareas Fase 0, A1, A3.2 y optimización de velocidad/portabilidad completadas satisfactoriamente. Modelos listos para su uso sin superar las restricciones de GitHub y funcionando con decodificación Meshopt 100% local.
+
+---
+
+## 2026-11-30 — Integración main.js, Rendimiento y Modo Portable (AG-02)
+
+**Archivos creados o modificados:**
+- `app/src/main.js` (reintegrado en exclusiva)
+- `app/src/camera-controls.js` (ajuste dinámico de near/far según bounds en `fitToObject`)
+- `app/src/model-selector.js` (soporte de clases `is-active` y `active`)
+- `app/tools/build-portable.mjs` (compilación, empaquetado y generación de paquete portable)
+- `app/tools/check-offline.mjs` (verificador estricto de ausencia de CDNs en `dist/`)
+- `portable/serve.mjs` (servidor estático con `node:http`, sin dependencias, en 127.0.0.1:5173)
+- `portable/iniciar.bat` (lanzador Windows por doble clic con selección automática de Node)
+- `portable/LEEME.txt` (instrucciones claras de uso para el usuario final)
+- `portable/node/node.exe` (copia de Node.js del sistema con `--with-node`)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Comando / Entorno | Resultado | Evidencia |
+|---|---|---|---|
+| Sintaxis de módulos | `node --check app/src/main.js; node --check app/src/camera-controls.js; node --check app/src/model-selector.js` | OK | Código de salida 0 en los tres archivos |
+| Sintaxis de scripts en tools | `node --check app/tools/build-portable.mjs; node --check app/tools/check-offline.mjs` | OK | Código de salida 0 en ambos scripts |
+| Compilación de producción | `npm run build` en `app/` | OK | Vite v8.4.0 compiló 24 módulos en 435 ms sin warnings |
+| Verificación de modo offline | `node app/tools/check-offline.mjs` | OK | 0 referencias a CDNs externos (`jsdelivr`, `unpkg`, `googleapis`, etc.) |
+| Generación de paquete portable | `node app/tools/build-portable.mjs --with-node` | OK | Copia a `portable/app/` excluyendo `.fbx` (sustituidos por `.glb`), genera `serve.mjs`, `iniciar.bat`, `LEEME.txt` y copia `node.exe` |
+| Verificación de binario portable | `& "portable\node\node.exe" -v` | OK | Versión v26.13.0 ejecutada correctamente |
+| Servidor estático portable | `node portable/serve.mjs` (HTTP 127.0.0.1:5173) | OK | Responde 200 y headers correctos para `index.html`, GLB, WASM y task |
+| Cabeceras MIME en portable | `Invoke-WebRequest -Method Head` | OK | `.glb` -> `model/gltf-binary` (9.42 MB y 8.71 MB), `.wasm` -> `application/wasm`, `.task` -> `application/octet-stream` |
+| Carga inicial en navegador | Deska Runtime Browser `http://127.0.0.1:5173/?debug=1` | OK | Carga automática de "complejo" en GLB (9.42 MB), UI sincronizada, barra de carga oculta al terminar |
+| Rendimiento de cuadros por segundo | Medidor FPS (?debug=1) en runtime | OK | **FPS sostenidos: 94 – 480 FPS** (tiempo de cuadro: 2.1 – 10.6 ms) |
+| Rotación automática sin manos | Runtime evaluation | OK | `autoRotate: true`, cámara rota automáticamente y de forma suave |
+| Pausa de autorrotación con mouse | Eventos start/end en OrbitControls | OK | Pausado durante arrastre de usuario y reanudado al soltar |
+| Cambio de modelo a Educación | Clic en botón `[data-model-key="educacion"]` | OK | Descarga `educacion_detalle_v1.glb` en 34 ms, libera complejo anterior, ajusta bounds de cámara |
+| Regreso de modelo a Complejo | Clic en botón `[data-model-key="complejo"]` | OK | Carga en 43 ms, centra vista, botón `is-active` sincronizado |
+| Botón "Centrar vista" | Clic en `#reset-camera` | OK | Restaura posición y target de OrbitControls con transición suave |
+| Consola del navegador | Inspección de logs en runtime | OK | 0 errores (`No recent console warnings/errors recorded`) |
+
+**Métricas del paquete portable:**
+- Carpeta `portable/app/`: **54.23 MB** (56,866,946 bytes) — reducción de más del 70% comparado con los >205 MB de FBXs originales.
+- Paquete total con `node.exe` embebido (`portable/`): **149.7 MB** (156,970,915 bytes).
+
+**Resultado:** Tareas 1, 2, 3 y 4 de AG-02 completadas al 100% con validación visual y funcional en entorno real.

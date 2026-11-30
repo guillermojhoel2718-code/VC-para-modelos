@@ -1,0 +1,7 @@
+Para agregar documentos, copia cada PDF en esta carpeta y añade una entrada a documentos.json:
+
+[
+  { "titulo": "Memoria descriptiva", "archivo": "memoria.pdf" }
+]
+
+El nombre de archivo debe coincidir exactamente con el archivo copiado. Los PDF se abren desde el almacenamiento local de la aplicación.

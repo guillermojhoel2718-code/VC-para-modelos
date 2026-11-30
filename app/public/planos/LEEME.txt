@@ -1,0 +1,7 @@
+Para agregar planos, copia cada imagen PNG o JPG en esta carpeta y añade una entrada a planos.json:
+
+[
+  { "titulo": "Planta baja", "archivo": "planta-baja.png" }
+]
+
+El nombre de archivo debe coincidir exactamente con el archivo copiado.

@@ -1,0 +1,174 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+export const CAMERA_DEFAULTS = {
+    FOV: 50,
+    NEAR: 0.1,
+    FAR: 5000,
+    INITIAL_POSITION: new THREE.Vector3(24, 18, 28),
+    INITIAL_TARGET: new THREE.Vector3(0, 0, 0),
+    DAMPING_FACTOR: 0.06,
+    ROTATE_SPEED: 0.75,
+    ZOOM_SPEED: 1.1,
+    PAN_SPEED: 0.85,
+    MIN_DISTANCE: 2,
+    MAX_DISTANCE: 400,
+    // Limitar inclinación para evitar que la cámara cruce por debajo del terreno
+    MIN_POLAR_ANGLE: 0.08,
+    MAX_POLAR_ANGLE: Math.PI * 0.48
+};
+
+export function createCamera(aspect = 1) {
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+    const camera = new THREE.PerspectiveCamera(
+        CAMERA_DEFAULTS.FOV,
+        safeAspect,
+        CAMERA_DEFAULTS.NEAR,
+        CAMERA_DEFAULTS.FAR
+    );
+
+    camera.position.copy(CAMERA_DEFAULTS.INITIAL_POSITION);
+    camera.lookAt(CAMERA_DEFAULTS.INITIAL_TARGET);
+
+    return camera;
+}
+
+export function createCameraControls(camera, domElement) {
+    if (!camera || !domElement) {
+        throw new Error("Se requieren camera y domElement para inicializar OrbitControls.");
+    }
+
+    const controls = new OrbitControls(camera, domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = CAMERA_DEFAULTS.DAMPING_FACTOR;
+    controls.enableRotate = true;
+    controls.enableZoom = true;
+    controls.enablePan = true;
+    controls.screenSpacePanning = false;
+
+    controls.rotateSpeed = CAMERA_DEFAULTS.ROTATE_SPEED;
+    controls.zoomSpeed = CAMERA_DEFAULTS.ZOOM_SPEED;
+    controls.panSpeed = CAMERA_DEFAULTS.PAN_SPEED;
+
+    controls.minDistance = CAMERA_DEFAULTS.MIN_DISTANCE;
+    controls.maxDistance = CAMERA_DEFAULTS.MAX_DISTANCE;
+    controls.minPolarAngle = CAMERA_DEFAULTS.MIN_POLAR_ANGLE;
+    controls.maxPolarAngle = CAMERA_DEFAULTS.MAX_POLAR_ANGLE;
+
+    controls.target.copy(CAMERA_DEFAULTS.INITIAL_TARGET);
+    controls.update();
+
+    let homePosition = CAMERA_DEFAULTS.INITIAL_POSITION.clone();
+    let homeTarget = CAMERA_DEFAULTS.INITIAL_TARGET.clone();
+    let activeTransition = null;
+
+    const handleControlStart = () => {
+        // Cancelar transición automática si el usuario toma control con el mouse
+        activeTransition = null;
+    };
+
+    controls.addEventListener("start", handleControlStart);
+
+    function startTransition(endPos, endTarget) {
+        activeTransition = {
+            endPos: endPos.clone(),
+            endTarget: endTarget.clone(),
+            alpha: 0
+        };
+    }
+
+    function update(dt = 0.016) {
+        if (activeTransition) {
+            activeTransition.alpha = Math.min(activeTransition.alpha + dt * 2.5, 1);
+            const ease = 1 - Math.pow(1 - activeTransition.alpha, 3);
+
+            camera.position.lerp(activeTransition.endPos, ease * 0.22);
+            controls.target.lerp(activeTransition.endTarget, ease * 0.22);
+
+            const posDone = camera.position.distanceTo(activeTransition.endPos) < 0.05;
+            const targetDone = controls.target.distanceTo(activeTransition.endTarget) < 0.05;
+
+            if (activeTransition.alpha >= 1 || (posDone && targetDone)) {
+                camera.position.copy(activeTransition.endPos);
+                controls.target.copy(activeTransition.endTarget);
+                activeTransition = null;
+            }
+        }
+
+        controls.update();
+    }
+
+    function fitToObject(object, { animate = true } = {}) {
+        if (!object) return;
+
+        const box = new THREE.Box3().setFromObject(object);
+        if (box.isEmpty()) return;
+
+        const center = box.getCenter(new THREE.Vector3());
+        const sphere = box.getBoundingSphere(new THREE.Sphere());
+        const radius = Math.max(sphere.radius, 1);
+
+        const fovRad = THREE.MathUtils.degToRad(camera.fov);
+        const fitDistance = (radius / Math.sin(fovRad / 2)) * 1.25;
+
+        // Ajustar límites de distancia según la escala del modelo cargado para no perderlo de vista
+        controls.minDistance = Math.max(1.2, radius * 0.25);
+        controls.maxDistance = Math.max(50, radius * 5.5);
+
+        // Ajustar near y far al bounds del modelo para optimizar profundidad y evitar clipping innecesario
+        camera.near = Math.max(0.1, radius * 0.01);
+        camera.far = Math.max(100, radius * 20);
+        camera.updateProjectionMatrix();
+
+        const viewDirection = new THREE.Vector3(0.7, 0.45, 0.7).normalize();
+        const nextPosition = center.clone().addScaledVector(viewDirection, fitDistance);
+
+        homePosition = nextPosition.clone();
+        homeTarget = center.clone();
+
+        if (animate) {
+            startTransition(nextPosition, center);
+        } else {
+            activeTransition = null;
+            camera.position.copy(nextPosition);
+            controls.target.copy(center);
+            controls.update();
+        }
+    }
+
+    function reset({ animate = true } = {}) {
+        if (animate) {
+            startTransition(homePosition, homeTarget);
+        } else {
+            activeTransition = null;
+            camera.position.copy(homePosition);
+            controls.target.copy(homeTarget);
+            controls.update();
+        }
+    }
+
+    function resize(width, height) {
+        if (!width || !height) return;
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+    }
+
+    function setInteractionEnabled(enabled) {
+        controls.enabled = Boolean(enabled);
+    }
+
+    function dispose() {
+        controls.removeEventListener("start", handleControlStart);
+        controls.dispose();
+    }
+
+    return {
+        controls,
+        update,
+        fitToObject,
+        reset,
+        resize,
+        setInteractionEnabled,
+        dispose
+    };
+}

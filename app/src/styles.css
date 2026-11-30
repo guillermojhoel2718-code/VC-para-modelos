@@ -1,0 +1,80 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f4f7f2;
+  background: #102522;
+  font-synthesis: none;
+  --panel: #17332e;
+  --line: #54746a;
+  --accent: #e7b85c;
+  --mint: #b8ddc9;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: #102522; }
+button { font: inherit; }
+.app-header {
+  position: relative; z-index: 5; display: flex; align-items: center; justify-content: space-between;
+  gap: 1rem; min-height: 92px; padding: 1rem clamp(1rem, 3vw, 3rem);
+  background: #17332e; border-bottom: 1px solid var(--line);
+}
+.brand { display: flex; align-items: center; gap: 1rem; min-width: max-content; }
+.brand-mark { display: grid; place-items: center; width: 52px; height: 52px; border: 2px solid var(--accent); border-radius: 50%; color: var(--accent); font-weight: 800; letter-spacing: .05em; }
+h1 { margin: 0; font-size: clamp(1.25rem, 2vw, 2rem); line-height: 1.15; }
+.toolbar { display: flex; align-items: center; justify-content: flex-end; gap: .55rem; flex-wrap: wrap; }
+.model-selector { display: flex; gap: .5rem; }
+.button { min-height: 48px; padding: .7rem 1rem; color: #f4f7f2; background: #24463e; border: 1px solid #729084; border-radius: 8px; font-size: 1rem; font-weight: 700; cursor: pointer; }
+.button:hover:not(:disabled), .button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; background: #31594e; }
+.button:disabled { opacity: .55; cursor: wait; }
+.button.is-active { color: #13231f; background: var(--mint); border-color: var(--mint); }
+.button-primary { color: #16241f; background: var(--accent); border-color: var(--accent); }
+.button-light { background: transparent; }
+main { min-height: calc(100vh - 92px); }
+.scene-viewport { position: fixed; inset: 92px 0 0; z-index: 0; background: #1e293b; }
+.scene-viewport canvas { display: block; width: 100%; height: 100%; }
+.status-bar { position: fixed; z-index: 4; left: clamp(1rem, 3vw, 3rem); bottom: 1.25rem; display: flex; align-items: center; gap: .7rem; max-width: min(560px, 70vw); margin: 0; padding: .85rem 1.1rem; color: #f4f7f2; background: #17332e; border: 1px solid var(--line); border-radius: 8px; font-size: clamp(1rem, 1.4vw, 1.2rem); font-weight: 650; }
+.status-dot { width: 12px; height: 12px; flex: 0 0 auto; border-radius: 50%; background: #8dc9a8; }
+#status[data-state="loading"] .status-dot { background: var(--accent); }
+#status[data-state="one-hand"] .status-dot { background: #75c8ef; }
+#status[data-state="two-hands"] .status-dot { background: #bd9bf5; }
+#status[data-state="error"] .status-dot { background: #ff8177; }
+.camera-panel { position: fixed; z-index: 4; right: clamp(1rem, 3vw, 3rem); bottom: 1.25rem; display: grid; justify-items: end; gap: .6rem; width: min(250px, 28vw); }
+#webcam { display: none; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; transform: scaleX(-1); border: 2px solid var(--line); border-radius: 10px; background: #091310; }
+#webcam[src], #webcam[data-active="true"] { display: block; }
+.camera-error { max-width: 300px; margin: 0; padding: .75rem; background: #422b27; border: 1px solid #a95e50; border-radius: 8px; font-size: .95rem; }
+.loading-panel { position: fixed; z-index: 6; top: 50%; left: 50%; width: min(420px, calc(100vw - 2rem)); padding: 1.25rem; transform: translate(-50%, -50%); background: #17332e; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 48px #0008; font-size: 1.1rem; font-weight: 700; }
+.loading-panel progress { display: block; width: 100%; height: 14px; margin-top: .8rem; accent-color: var(--accent); }
+.content-section { position: relative; z-index: 2; min-height: calc(100vh - 92px); padding: clamp(1.5rem, 4vw, 4rem); color: #17332e; background: #eff3ec; }
+.content-section[hidden], .loading-panel[hidden], [hidden] { display: none !important; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; }
+.section-heading .button { color: #17332e; border-color: #54746a; }
+.eyebrow { margin: 0 0 .4rem; color: #527367; font-size: .85rem; font-weight: 800; letter-spacing: .12em; }
+h2 { margin: 0; font-size: clamp(2rem, 4vw, 3.5rem); }
+.content-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 1.25rem; }
+.content-card { overflow: hidden; padding: 0; text-align: left; color: #17332e; background: #fff; border: 1px solid #c5d2c9; border-radius: 10px; cursor: pointer; }
+.content-card img { display: block; width: 100%; max-height: 420px; object-fit: contain; background: #e4e9e3; }
+.content-card span { display: block; padding: 1rem; font-size: 1.2rem; font-weight: 750; }
+.empty-state { grid-column: 1 / -1; padding: 2rem; color: #496258; background: #fff; border: 1px dashed #9caf9f; border-radius: 10px; font-size: 1.25rem; }
+.document-frame { width: 100%; height: min(72vh, 900px); border: 1px solid #a9b9ad; border-radius: 8px; background: white; }
+.document-card { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.2rem; background: white; border: 1px solid #c5d2c9; border-radius: 10px; color: #17332e; font-size: 1.15rem; }
+.document-card a { color: #174c3c; font-weight: 750; }
+.image-viewer { width: min(94vw, 1400px); max-width: none; max-height: 94vh; padding: 1rem; border: 0; border-radius: 12px; background: #17332e; }
+.image-viewer::backdrop { background: #07120fcf; }
+.image-viewer img { display: block; max-width: 100%; max-height: 82vh; margin: auto; object-fit: contain; }
+.viewer-close { display: block; margin: 0 0 .75rem auto; }
+@media (max-width: 1050px) {
+  .app-header { align-items: flex-start; flex-direction: column; }
+  .toolbar { justify-content: flex-start; }
+  .scene-viewport { top: 150px; }
+}
+@media (max-width: 620px) {
+  .brand { min-width: 0; }
+  .brand-mark { width: 42px; height: 42px; }
+  .toolbar, .model-selector { width: 100%; }
+  .toolbar > *, .model-selector .button { flex: 1; }
+  .button { min-height: 44px; padding: .6rem .65rem; font-size: .92rem; }
+  .scene-viewport { top: 220px; }
+  .status-bar { right: 1rem; bottom: 1rem; max-width: calc(100vw - 2rem); }
+  .camera-panel { right: 1rem; bottom: 5.3rem; width: 120px; }
+  .section-heading { align-items: flex-start; flex-direction: column; }
+}

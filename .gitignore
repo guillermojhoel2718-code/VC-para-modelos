@@ -1,0 +1,37 @@
+# Dependencias
+node_modules/
+**/node_modules/
+
+# Compilación y paquetes generados
+app/dist/
+dist/
+portable/
+
+# Modelos FBX originales y carpeta fuente (archivos >90-108 MB rechazados por GitHub; se usan los GLB optimizados)
+*.fbx
+**/*.fbx
+fbx_edificio_educacion/
+
+# Repositorio de referencia externo clonado
+repo-3d-view-model/
+
+# Archivos de planos y documentación pesada externa (>50 MB) y herramientas locales
+/documentos/
+/planos/
+/pyRevit/
+
+# Logs del sistema y paquetes
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Variables de entorno y configuración local de asistentes/IDEs
+.env*
+.claude/settings.local.json
+

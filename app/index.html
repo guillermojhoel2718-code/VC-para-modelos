@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123c36">
+  <title>Centro Comunitario San Luis</title>
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">CSL</span><h1>Centro Comunitario San Luis</h1></div>
+    <nav class="toolbar" aria-label="Controles de presentación">
+      <div id="model-selector" class="model-selector" aria-label="Seleccionar modelo">
+        <button type="button" class="button model-btn is-active" data-model-key="complejo" aria-pressed="true">Complejo</button>
+        <button type="button" class="button model-btn" data-model-key="educacion" aria-pressed="false">Edificio de Educación</button>
+      </div>
+      <button type="button" class="button section-btn" data-section="planos">Planos</button>
+      <button type="button" class="button section-btn" data-section="documentos">Documentos</button>
+      <button id="reset-camera" type="button" class="button button-light">Centrar vista</button>
+      <button id="start-camera" type="button" class="button button-primary">Activar cámara</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="scene" class="scene-viewport" aria-label="Visor 3D" aria-hidden="false"></section>
+    <section id="content-section" class="content-section" aria-live="polite" hidden>
+      <div class="section-heading">
+        <div><p class="eyebrow">CENTRO COMUNITARIO SAN LUIS</p><h2 id="content-title"></h2></div>
+        <button type="button" class="button button-light" data-section="modelo">Volver al modelo</button>
+      </div>
+      <div id="content-items" class="content-items"></div>
+    </section>
+  </main>
+
+  <div id="loading-panel" class="loading-panel" hidden role="status" aria-live="polite">
+    <span id="loading-label">Cargando modelo…</span>
+    <progress id="loading-progress" max="1" value="0"></progress>
+  </div>
+  <p id="status" class="status-bar" data-state="idle" role="status" aria-live="polite">
+    <span class="status-dot" aria-hidden="true"></span><span class="status-text">Sin mano · girando automáticamente</span>
+  </p>
+  <aside class="camera-panel" aria-label="Vista de cámara">
+    <video id="webcam" autoplay playsinline muted aria-label="Vista de la cámara"></video>
+    <p id="camera-error" class="camera-error" role="alert" hidden>La cámara no está disponible. Puedes explorar el modelo con el mouse.</p>
+  </aside>
+  <dialog id="image-viewer" class="image-viewer" aria-label="Vista ampliada del plano">
+    <button type="button" class="button viewer-close" aria-label="Cerrar vista ampliada">Cerrar</button>
+    <img alt="Plano ampliado">
+  </dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
