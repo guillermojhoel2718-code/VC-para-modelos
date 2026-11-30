@@ -245,3 +245,37 @@
 - Paquete total con `node.exe` embebido (`portable/`): **149.7 MB** (156,970,915 bytes).
 
 **Resultado:** Tareas 1, 2, 3 y 4 de AG-02 completadas al 100% con validación visual y funcional en entorno real.
+
+---
+
+## 2026-11-30 — Publicación de Repositorio GitHub y Control de Versiones (AG-01)
+
+**Operación:** Inicialización de Git, configuración de exclusiones estrictas (`.gitignore`), creación de documentación (`README.md`), confirmación inicial y push a repositorio remoto GitHub.
+
+**Detalles del repositorio remoto:**
+- **URL remota:** `https://github.com/guillermojhoel2718-code/VC-para-modelos.git`
+- **Rama principal:** `main`
+- **Hash de commit:** `b79d37ded9accf7c724d08307f6c6fd5a081f6ba` (short: `b79d37d`)
+- **Mensaje de commit:** `feat(visor): inicializar proyecto web de presentacion con modelos GLB y vision artificial`
+
+**Métricas y validación de archivos subidos:**
+- **Archivos totales versionados:** 37 archivos
+- **Tamaño total transferido/subido:** **53.62 MB** (56,220,345 bytes)
+- **Archivo individual más grande:** `vision_wasm_module_internal.wasm` (~13.99 MB / 14,665,738 bytes), cumpliendo holgadamente el límite de 50 MB de advertencia y 100 MB de bloqueo de GitHub.
+- **Modelos 3D incluidos:**
+  - `app/public/models/complejo/centro_san_luis_complejo_v1.glb` (8.99 MB / 9,423,740 bytes)
+  - `app/public/models/educacion/educacion_detalle_v1.glb` (8.30 MB / 8,708,228 bytes)
+- **Activos MediaPipe incluidos:**
+  - `app/public/mediapipe/hand_landmarker.task` (7.46 MB / 7,819,105 bytes)
+  - Binarios WASM locales (`vision_wasm_internal.wasm` y `vision_wasm_module_internal.wasm`)
+- **Elementos excluidos confirmados:**
+  - Archivos FBX pesados originales (`*.fbx` y carpeta `fbx_edificio_educacion/`, >205 MB).
+  - Directorio `node_modules/` y empaquetado de producción `app/dist/`.
+  - Carpeta de distribución generada `portable/` (con `node.exe` embebido, ~150 MB).
+  - Repositorio base clonado de terceros (`repo-3d-view-model/`).
+  - Archivos locales del sistema operativo, logs y variables de entorno.
+
+**Resultado del comando `git push -u origin main`:**
+- Salida: `To https://github.com/guillermojhoel2718-code/VC-para-modelos.git * [new branch] main -> main` (Código de salida: 0).
+- Estado: Exitoso sin incidencias.
+
