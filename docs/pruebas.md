@@ -398,3 +398,25 @@
 | Navegador Dev: Centrar vista | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `#reset-camera` restaura `controls.target` de distancia `27.12` a `0` |
 | Navegador Dev: Cámara sin webcam | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Recuperación con gracia ante `NotFoundError`: botón vuelve a `"Activar cámara"`, aviso `⚠`, `controls.enabled: true` |
 | Navegador Dev: Scroll `>6` y error `⚠` | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `.is-scrollable` activo con 7 modelos; fallo simulado mantiene `complejo` activo y muestra alerta `⚠`; 0 errores inesperados en consola |
+
+---
+
+## 2026-12-01 — Fase 11: Gestos a Dos Manos, Corrección de Carga de Contenidos/Cámara y Verificación Integrada (AG-01 / AG-02)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Comando / Entorno | Resultado | Detalle / Evidencia |
+|---|---|---|---|
+| Test unitario de gestos | `node tests/gesture-state.test.mjs` | OK | 1 mano rotar (sin puño/pellizco en modelo), rechazo <3 frames de 2ª mano, zoom/pan a 2 manos con bloqueo dominante e histéresis, límites `0,35×`–`4×` + Raycaster en punto medio, gracia `300 ms`, carrusel y NaN |
+| Test unitario de overlay | `node tests/hand-overlay.test.mjs` | OK | Esqueletos de ambas manos en azul claro, línea naranja `#e5871b` entre centros de palma en zoom y cero tonos verdes |
+| Test de registro de modelos | `node tests/model-registry.test.mjs` | OK | Lectura/orden de `modelos.json`, fallback FBX, `convert-models --only` e idempotencia SHA-256 |
+| Test de humo de activos | `node tests/smoke-assets.test.mjs` | OK | `modelos.json`, `planos.json` (10), `documentos.json` (4), compatibilidad URI Vite/`serve.mjs` y activos locales MediaPipe |
+| Integridad de FBX originales | `node tools/verify-originals.mjs` | OK | SHA-256 intactos en Complejo y Educación |
+| Compilación de producción | `npm run build` | OK | 27 módulos compilados por Vite v8.4.0 hacia `app/dist/` sin errores |
+| Verificación offline | `node tools/check-offline.mjs` | OK | 0 referencias a CDNs externos en `dist/` |
+| Generación paquete portable | `npm run build:portable` | OK | `sync-content`, compilación Vite, copia de `modelos.json` y GLBs (omitiendo `.fbx` redundantes), `serve.mjs` e `iniciar.bat` |
+| Navegador Dev: Complejo y Educación | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Carga inicial de `complejo`, cambio a `educacion` (218 mallas) y retorno a `complejo` desde `#model-menu-list` |
+| Navegador Dev: Planos (10) y Documentos (4) | `preview_evaluate` (`Promise.race` <= 5 s) | OK | 10 planos y 4 documentos en carrusel; visor PDF embebido responde HTTP 200 (`application/pdf`, incluidas comas y eñes); apertura/cierre de imagen en `#image-viewer` (`IMAGEN`); retorno limpio al modelo (`800×540`) |
+| Navegador Dev: Centrar vista | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `#reset-camera` restablece suavemente `controls.target` tras desplazamiento (`19.62` → convergencia a `0`) |
+| Navegador Dev: Cámara y `getUserMedia` | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Clic en `#start-camera` invoca `navigator.mediaDevices.getUserMedia` y, ante ausencia simulada (`NotFoundError`), recupera botón `"Activar cámara"`, muestra aviso `⚠` y mantiene `controls.enabled: true` |
+| Navegador Dev: Guía de gestos y consola | `preview_evaluate` + `preview_snapshot` | OK | Textos e iconos nuevos (`🖐`, `👐`, `🙌`, `🔄`) y `HAND_MESSAGES` verificados, 0 menciones a puño/pellizco en MODO 3D y 0 errores de aplicación en consola |

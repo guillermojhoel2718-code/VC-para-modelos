@@ -1,38 +1,16 @@
 /**
  * @file hand-controls.js
- * Controlador de visión por computadora para interacción con modelos 3D y navegación de carrusel
- * mediante MediaPipe Hand Landmarker y una sola mano.
+ * Controlador de visión por computadora para interacción con modelos 3D (1 y 2 manos)
+ * y navegación de carrusel (1 mano principal) mediante MediaPipe Hand Landmarker.
  *
  * CONTRATO DE API:
  * - createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })
- *   - Parámetros:
- *     - video: HTMLVideoElement (elemento de video para la webcam)
- *     - camera: THREE.Camera (cámara de la escena 3D)
- *     - controls: OrbitControls (controles de órbita de Three.js)
- *     - onStatus: (status: { state: string, message: string }) => void (opcional)
- *     - overlayCanvas: HTMLCanvasElement (lienzo para visualización de landmarks) (opcional)
- *     - onGesture: (gesture: { type: string, direction?: "left" | "right" }) => void (opcional)
  *   - Métodos retornados:
- *     - start(): Promise<void> - Inicia la webcam y el modelo de MediaPipe
- *     - stop(): void - Detiene la webcam y la detección
- *     - isRunning(): boolean - Consulta si el controlador está activo
- *     - update(deltaSeconds: number): void - Debe llamarse en el render loop de la escena
- *     - setObject(object3d: THREE.Object3D): void - Asigna el modelo activo de referencia
- *     - isHandDetected(): boolean - Consulta si hay al menos una mano detectada en el frame
- *     - setMode(mode: "model" | "carousel"): void - Alterna entre modo 3D y modo carrusel
- *     - getMode(): "model" | "carousel" - Retorna el modo activo
- *     - dispatchGesture(gesture: object): void - Despacha gestos manualmente
- *     - dispose(): void - Libera recursos, detiene el stream y cierra MediaPipe
+ *     { start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(),
+ *       setMode(mode), getMode(), dispatchGesture(g), dispose() }
  *
  * ESTADOS DE onStatus:
- * - "idle": Controlador detenido ("Detección de manos detenida")
- * - "loading": Inicializando cámara y modelo WASM ("Cargando detección de manos…")
- * - "no-hand": Cámara activa pero no se detecta ninguna mano ("Sin mano detectada")
- * - "rotating": Mano abierta detectada en modo modelo ("Una mano: mueve para rotar el modelo")
- * - "panning": Puño cerrado detectado en modo modelo ("Puño cerrado: mueve para desplazar")
- * - "zooming": Pellizco detectado en modo modelo ("Pellizco: junta dedos para alejar, separa para acercar")
- * - "carousel": Mano activa en modo carrusel ("Modo carrusel: desliza para navegar o pellizca para abrir")
- * - "error": Error en getUserMedia o inferencia ("Error en el controlador de gestos")
+ * - "idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"
  */
 
 import * as THREE from "three";
@@ -40,9 +18,7 @@ import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import { GESTURE_SETTINGS, createGestureState, smoothValue } from "./gesture-state.js";
 import { createHandOverlay } from "./hand-overlay.js";
 
-const BASE = import.meta.env?.BASE_URL ?? "./";
-const WASM_PATH = `${BASE}mediapipe/wasm`;
-const MODEL_PATH = `${BASE}mediapipe/hand_landmarker.task`;
+export const NUM_HANDS = 2;
 export const DETECTION_INTERVAL_MS = 25;
 export const ZOOM_MIN_RADIUS_FACTOR = 0.35;
 export const ZOOM_MAX_RADIUS_FACTOR = 4.0;
@@ -51,16 +27,94 @@ const MIN_POLAR_ANGLE = 0.08;
 const MAX_POLAR_ANGLE = Math.PI * 0.48;
 
 /**
- * Calcula el punto de anclaje 3D para el zoom hacia el cursor/pellizco (estilo Google Maps).
- * Primero lanza un Raycaster desde las coordenadas NDC contra el modelo activo; si no hay
- * intersección, intersecta contra el plano perpendicular a la vista que pasa por target.
- * @param {Object} params
- * @param {{x: number, y: number}} params.ndc
- * @param {THREE.Camera} params.camera
- * @param {THREE.Vector3} params.target
- * @param {THREE.Object3D|null} [params.object]
- * @param {THREE.Raycaster} [params.raycaster]
- * @returns {{ point: THREE.Vector3, source: "model" | "plane" | "target" }}
+ * Resuelve rutas de activos locales de MediaPipe hacia una URL absoluta canónica en navegador
+ * (sin barra final para carpetas WASM), evitando fallos con base "./" o rutas relativas en bundles.
+ */
+export function resolveMediaPipeAssetUrl(relativePath, { stripTrailingSlash = false } = {}) {
+    const cleanRel = String(relativePath || "").replace(/^\/+/, "");
+    const rawBase = import.meta.env?.BASE_URL || "./";
+    const baseWithSlash = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+
+    let resolved = `${baseWithSlash}${cleanRel}`;
+    if (typeof window !== "undefined" && window.location?.href) {
+        try {
+            resolved = new URL(cleanRel, new URL(baseWithSlash, window.location.href)).href;
+        } catch {
+            // Conservar ruta relativa limpia si el entorno no soporta construcción de URL
+        }
+    }
+
+    return stripTrailingSlash ? resolved.replace(/\/+$/, "") : resolved;
+}
+
+/**
+ * Inicia la reproducción del elemento <video> de forma tolerante a autoplay concurrente
+ * (AbortError) y contenedores inicialmente ocultos, acotado con timeouts para no bloquear start().
+ */
+async function playVideoSafely(video, stream) {
+    if (!video) return;
+
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute?.("playsinline", "");
+    video.setAttribute?.("muted", "");
+
+    // Hacer visible el contenedor antes de play() para evitar que el navegador pause la decodificación
+    if (video.dataset) {
+        video.dataset.active = "true";
+    }
+    const container = video.parentElement;
+    if (container?.classList?.contains("webcam-container") && container.dataset) {
+        container.dataset.active = "true";
+    }
+
+    video.srcObject = stream;
+
+    if (typeof video.addEventListener === "function" && Number(video.readyState) < 1) {
+        await Promise.race([
+            new Promise((resolve) => {
+                const onLoaded = () => {
+                    video.removeEventListener("loadedmetadata", onLoaded);
+                    resolve();
+                };
+                video.addEventListener("loadedmetadata", onLoaded, { once: true });
+            }),
+            new Promise((resolve) => setTimeout(resolve, 1500))
+        ]);
+    }
+
+    if (typeof video.play !== "function") return;
+
+    const attemptPlay = () =>
+        Promise.race([
+            Promise.resolve(video.play()),
+            new Promise((resolve) => setTimeout(resolve, 3000))
+        ]);
+
+    try {
+        await attemptPlay();
+    } catch (playErr) {
+        // Si <video autoplay> interrumpió play() con una carga concurrente, reintentar una vez
+        if (playErr?.name === "AbortError") {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            if (video.paused && video.srcObject === stream) {
+                try {
+                    await attemptPlay();
+                } catch (retryErr) {
+                    if (retryErr?.name !== "AbortError") {
+                        throw retryErr;
+                    }
+                }
+            }
+            return;
+        }
+        throw playErr;
+    }
+}
+
+/**
+ * Calcula el punto de anclaje 3D para el zoom hacia el punto medio entre ambas manos.
+ * Lanza un Raycaster contra el modelo activo; si no intersecta, usa el plano perpendicular en target.
  */
 export function computeZoomAnchor({
     ndc,
@@ -77,8 +131,13 @@ export function computeZoomAnchor({
     const nx = Number.isFinite(ndc?.x) ? THREE.MathUtils.clamp(ndc.x, -1, 1) : 0;
     const ny = Number.isFinite(ndc?.y) ? THREE.MathUtils.clamp(ndc.y, -1, 1) : 0;
 
-    camera.updateMatrixWorld();
-    raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
+    try {
+        camera.updateProjectionMatrix?.();
+        camera.updateMatrixWorld();
+        raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
+    } catch {
+        return { point: safeTarget, source: "target" };
+    }
 
     if (object) {
         try {
@@ -128,16 +187,7 @@ export function computeZoomAnchor({
 
 /**
  * Aplica un paso de zoom moviendo tanto la cámara como controls.target hacia el ancla fija
- * con el mismo factor de escala (equivalente a zoomToCursor de OrbitControls), preservando
- * la distancia nextDistance y restringiendo target a la caja límite de pan (1,5×).
- * @param {Object} params
- * @param {THREE.Camera} params.camera
- * @param {THREE.Vector3} params.target
- * @param {THREE.Vector3|null} params.anchor
- * @param {number} params.nextDistance
- * @param {THREE.Vector3} params.minPan
- * @param {THREE.Vector3} params.maxPan
- * @returns {boolean}
+ * con el mismo factor de escala, restringiendo target a la caja límite de pan (1,5×).
  */
 export function applyAnchoredZoomStep({
     camera,
@@ -177,11 +227,9 @@ export function applyAnchoredZoomStep({
         return false;
     }
 
-    // Escalar cámara y target respecto al ancla con el mismo factor
     const rawTarget = anchor.clone().addScaledVector(target.clone().sub(anchor), scale);
     const rawCameraPos = anchor.clone().addScaledVector(camera.position.clone().sub(anchor), scale);
 
-    // Restringir el target dentro de la caja límite de pan 1,5× conservando el vector de vista
     const clampedTarget = minPan && maxPan
         ? rawTarget.clone().clamp(minPan, maxPan)
         : rawTarget;
@@ -278,7 +326,7 @@ export async function createHandController({
     let statusState = null;
     let autoRotateAmount = 0;
 
-    // Estado del embrague de zoom con ancla 3D fija durante cada pellizco
+    // Estado del embrague de zoom con ancla 3D fija al iniciar el gesto a dos manos
     let zoomClutch = {
         active: false,
         refDistance: 0,
@@ -291,7 +339,6 @@ export async function createHandController({
         zoomClutch.anchor = null;
     }
 
-    // Límites de navegación según el tamaño del modelo
     const modelBounds = {
         minPan: new THREE.Vector3(-60, -10, -60),
         maxPan: new THREE.Vector3(60, 60, 60),
@@ -310,7 +357,6 @@ export async function createHandController({
             const sphere = box.getBoundingSphere(new THREE.Sphere());
             const radius = Math.max(1, sphere.radius);
 
-            // Caja límite de pan: 1,5× el tamaño del modelo (+/- 0.75 * size desde el centro)
             const halfPan = size.clone().multiplyScalar(PAN_BOUNDS_SCALE * 0.5);
             halfPan.x = Math.max(halfPan.x, 8);
             halfPan.y = Math.max(halfPan.y, 8);
@@ -319,7 +365,6 @@ export async function createHandController({
             modelBounds.minPan = center.clone().sub(halfPan);
             modelBounds.maxPan = center.clone().add(halfPan);
 
-            // Límites de zoom: 0,35× y 4× el radio de la esfera envolvente
             modelBounds.minDistance = Math.max(0.5, radius * ZOOM_MIN_RADIUS_FACTOR);
             modelBounds.maxDistance = Math.max(modelBounds.minDistance + 10, radius * ZOOM_MAX_RADIUS_FACTOR);
 
@@ -338,27 +383,75 @@ export async function createHandController({
         onStatus({ state, message });
     }
 
+    function hideVideoPreview() {
+        if (!video) return;
+        video.srcObject = null;
+        if (video.dataset) {
+            video.dataset.active = "false";
+        }
+        const container = video.parentElement;
+        if (container?.classList?.contains("webcam-container") && container.dataset) {
+            container.dataset.active = "false";
+        }
+    }
+
+    async function acquireCameraStream() {
+        if (!navigator?.mediaDevices?.getUserMedia) {
+            throw new Error("El navegador no permite acceso a la cámara en este contexto");
+        }
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                audio: false,
+                video: {
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                    facingMode: "user"
+                }
+            });
+        } catch (err) {
+            if (err?.name === "OverconstrainedError" || err?.name === "ConstraintNotSatisfiedError") {
+                return await navigator.mediaDevices.getUserMedia({
+                    audio: false,
+                    video: true
+                });
+            }
+            throw err;
+        }
+    }
+
     async function ensureLandmarker() {
         if (landmarker) return landmarker;
-        if (!visionInstance) {
-            visionInstance = await FilesetResolver.forVisionTasks(WASM_PATH);
-        }
 
-        const options = {
-            baseOptions: { modelAssetPath: MODEL_PATH, delegate: currentDelegate },
-            runningMode: "VIDEO",
-            numHands: 1
-        };
+        const wasmPath = resolveMediaPipeAssetUrl("mediapipe/wasm", { stripTrailingSlash: true });
+        const modelPath = resolveMediaPipeAssetUrl("mediapipe/hand_landmarker.task");
 
         try {
-            landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
-        } catch (gpuError) {
-            console.warn("MediaPipe GPU no disponible, usando CPU:", gpuError);
-            currentDelegate = "CPU";
-            options.baseOptions.delegate = "CPU";
-            landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
+            if (!visionInstance) {
+                visionInstance = await FilesetResolver.forVisionTasks(wasmPath);
+            }
+
+            const options = {
+                baseOptions: { modelAssetPath: modelPath, delegate: currentDelegate },
+                runningMode: "VIDEO",
+                numHands: NUM_HANDS
+            };
+
+            try {
+                landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
+            } catch (gpuError) {
+                console.warn("MediaPipe GPU no disponible, usando CPU:", gpuError);
+                currentDelegate = "CPU";
+                options.baseOptions.delegate = "CPU";
+                landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
+            }
+
+            lastMonotonicTimestamp = 0;
+            return landmarker;
+        } catch (initError) {
+            visionInstance = null;
+            landmarker = null;
+            throw initError;
         }
-        return landmarker;
     }
 
     async function start() {
@@ -370,16 +463,10 @@ export async function createHandController({
             report("loading", "Cargando detección de manos…");
             try {
                 if (!stream || !stream.active) {
-                    stream = await navigator.mediaDevices.getUserMedia({
-                        audio: false,
-                        video: { width: { ideal: 640 }, height: { ideal: 480 } }
-                    });
-                }
-                if (video) {
-                    video.srcObject = stream;
-                    await video.play();
+                    stream = await acquireCameraStream();
                 }
 
+                await playVideoSafely(video, stream);
                 await ensureLandmarker();
 
                 overlay.resize();
@@ -387,7 +474,8 @@ export async function createHandController({
                 running = true;
                 lastVideoTime = -1;
                 lastDetectionTime = -Infinity;
-                lastMonotonicTimestamp = Math.round(performance.now());
+                // No retroceder nunca el timestamp si la instancia de HandLandmarker fue reutilizada
+                lastMonotonicTimestamp = Math.max(lastMonotonicTimestamp, Math.round(performance.now()));
                 hands = [];
                 gesture.reset();
                 resetZoomClutch();
@@ -397,7 +485,7 @@ export async function createHandController({
                 console.error("Error al iniciar controlador de manos:", error);
                 stream?.getTracks().forEach((track) => track.stop());
                 stream = null;
-                if (video) video.srcObject = null;
+                hideVideoPreview();
                 running = false;
                 overlay.clear();
                 report("error", error?.message || "No se pudo iniciar la cámara o MediaPipe");
@@ -416,9 +504,7 @@ export async function createHandController({
             stream.getTracks().forEach((track) => track.stop());
             stream = null;
         }
-        if (video) {
-            video.srcObject = null;
-        }
+        hideVideoPreview();
 
         overlay.clear();
         hands = [];
@@ -456,7 +542,6 @@ export async function createHandController({
             const now = performance.now();
             let didRunDetection = false;
 
-            // Muestreo controlado a ~40 FPS (25 ms) con timestamps estrictamente monótonos
             if (
                 landmarker &&
                 !isRecoveringDelegate &&
@@ -478,15 +563,18 @@ export async function createHandController({
                     if (currentDelegate === "GPU" && visionInstance) {
                         isRecoveringDelegate = true;
                         hands = [];
+                        const modelPath = resolveMediaPipeAssetUrl("mediapipe/hand_landmarker.task");
                         (async () => {
                             try {
                                 landmarker?.close();
+                                landmarker = null;
                                 currentDelegate = "CPU";
                                 landmarker = await HandLandmarker.createFromOptions(visionInstance, {
-                                    baseOptions: { modelAssetPath: MODEL_PATH, delegate: "CPU" },
+                                    baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
                                     runningMode: "VIDEO",
-                                    numHands: 1
+                                    numHands: NUM_HANDS
                                 });
+                                lastMonotonicTimestamp = 0;
                             } catch (fallbackErr) {
                                 console.error("Fallo al cambiar a delegado CPU:", fallbackErr);
                                 report("error", "Falló la detección de manos en GPU y CPU");
@@ -512,27 +600,28 @@ export async function createHandController({
                 hasFreshFrame: didRunDetection
             });
 
-            // Dibujar overlay con esqueleto, línea de pellizco y etiqueta de estado
+            const visibleHands = Array.isArray(state.activeHands) && state.activeHands.length > 0
+                ? state.activeHands
+                : (state.mode === "no-hand" ? [] : hands);
+
             overlay.draw({
-                hands,
+                hands: visibleHands,
                 mode: state.mode,
                 pinchRatio: state.pinchRatio,
                 fistRatio: state.fistRatio
             });
 
-            // Emitir eventos de gestos para el carrusel
             if (typeof onGesture === "function" && Array.isArray(state.gestures) && state.gestures.length > 0) {
                 for (const g of state.gestures) {
                     onGesture(g);
                 }
             }
 
-            // Notificar estado a la UI (evitando parpadeo durante el periodo de gracia de 300 ms)
             const statusMap = {
                 "no-hand": ["no-hand", "Sin mano detectada"],
-                rotating: ["rotating", "Una mano: mueve para rotar el modelo"],
-                panning: ["panning", "Puño cerrado: mueve para desplazar"],
-                zooming: ["zooming", "Pellizco: junta dedos para alejar, separa para acercar"],
+                rotating: ["rotating", "1 mano: mueve para rotar el modelo"],
+                panning: ["panning", "2 manos juntas: mueve para desplazar"],
+                zooming: ["zooming", "2 manos: separa para acercar, junta para alejar"],
                 carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"]
             };
 
@@ -543,7 +632,6 @@ export async function createHandController({
                 }
             }
 
-            // En modo carrusel no se mueven la cámara ni el modelo
             if (gesture.getMode() === "carousel") {
                 if (controls) {
                     controls.autoRotate = false;
@@ -552,12 +640,11 @@ export async function createHandController({
                 return;
             }
 
-            // MODO MODELO: Aplicar transformaciones 3D
             if (camera && controls && controls.target) {
                 controls.enabled = true;
                 const currentDistance = camera.position.distanceTo(controls.target);
 
-                // 1. Rotación orbital con mano abierta
+                // 1. Rotación orbital con 1 mano
                 if (state.mode === "rotating" && !state.changed && !state.reentryStabilizing) {
                     resetZoomClutch();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.ROTATION_SMOOTHING * dt);
@@ -583,7 +670,7 @@ export async function createHandController({
                     }
                 }
 
-                // 2. Desplazamiento (Pan) con puño cerrado
+                // 2. Desplazamiento (Pan) con 2 manos moviéndose juntas
                 if (state.mode === "panning" && !state.changed && !state.reentryStabilizing) {
                     resetZoomClutch();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
@@ -608,11 +695,12 @@ export async function createHandController({
                     }
                 }
 
-                // 3. Zoom hacia el punto apuntado con embrague acumulativo y ancla fija por pellizco
+                // 3. Zoom a dos manos hacia el punto medio con ancla Raycaster fija al iniciar el gesto
                 if (state.mode === "zooming") {
-                    if ((state.changed || !zoomClutch.active) && !state.reentryStabilizing) {
+                    if (!zoomClutch.active && !state.reentryStabilizing) {
+                        const anchorNdc = state.zoomAnchorNdc || state.pinchNdc || { x: 0, y: 0 };
                         const anchorResult = computeZoomAnchor({
-                            ndc: state.pinchNdc || { x: 0, y: 0 },
+                            ndc: anchorNdc,
                             camera,
                             target: controls.target,
                             object,
@@ -652,7 +740,6 @@ export async function createHandController({
                 } else {
                     resetZoomClutch();
 
-                    // Si la cámara quedó fuera de rango por otra interacción, regresa con suavidad
                     if (currentDistance < modelBounds.minDistance || currentDistance > modelBounds.maxDistance) {
                         const targetDist = THREE.MathUtils.clamp(currentDistance, modelBounds.minDistance, modelBounds.maxDistance);
                         const returnFactor = 1 - Math.exp(-4 * dt);

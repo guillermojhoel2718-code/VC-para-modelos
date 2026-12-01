@@ -143,3 +143,14 @@
 - **D-034 (T-23, AG-02):** Menú dinámico desde `modelos.json`, resiliencia de UI y empaquetado portable:
   - `app/public/models/modelos.json` centraliza la definición declarativa de modelos; `model-selector.js`, `ui.js` y `main.js` construyen el menú desplegable dinámicamente, habilitan scroll vertical con `>6` modelos y, ante cualquier error de carga, muestran aviso naranja con `⚠` conservando el modelo anterior activo.
   - `build-portable.mjs` incorpora `modelos.json` en `portable/app/models/` y omite los `.fbx` cuyo `.glb` optimizado exista.
+
+## 2026-12-01 — Fase 11: Corrección de Inicialización/Contenidos y Esquema de Gestos a Dos Manos (AG-01 / AG-02)
+
+- **D-035 (T-25, AG-02):** Corrección de la regresión de `671acc5` en arranque de UI y resolución de activos:
+  - `main.js` importa `initUI` de forma estática e inicializa la interfaz en `0 ms` con `DEFAULT_MODEL_REGISTRY` y botones base en `#model-menu-list`, ejecutando `initHandController()` y `loadModelRegistry()` (con timeout de `4 s`) sin bloquear los listeners del menú ni de las secciones.
+  - `resolvePublicAssetUrl` y `resolveContentFileUrl` normalizan rutas contra `BASE_URL` evitando codificar comas como `%2C` para mantener compatibilidad simultánea con `decodeURI` (Vite/`sirv`) y `decodeURIComponent` (`serve.mjs`), respaldado por `app/tests/smoke-assets.test.mjs`.
+- **D-036 (T-26, AG-01):** Rediseño del control gestual 3D a una y dos manos (`numHands: 2`) y robustez de cámara:
+  - En modo modelo se eliminaron puño y pellizco: `1` mano rota el modelo (`"rotating"`); `2` manos separándose/juntándose hacen zoom hacia el punto medio proyectado por `Raycaster` (`"zooming"`); `2` manos moviéndose juntas desplazan la vista (`"panning"`), con confirmación de `3 frames` para la segunda mano y bloqueo por gesto dominante con histéresis. En modo carrusel se mantienen `swipe` y `pinch-tap` con una mano.
+  - `hand-controls.js` resuelve rutas de MediaPipe a URLs absolutas sin doble barra, preserva timestamps monótonos entre ciclos `stop()`/`start()`, aplica fallback `{ video: true }` ante `OverconstrainedError` y protege `computeZoomAnchor` con `try/catch` sin modelo cargado.
+- **D-037 (T-27, AG-02):** Sincronización de guía visual de gestos y mensajes de estado:
+  - Se actualizaron `[data-guide-group="model"]` en `app/index.html` y `HAND_MESSAGES` en `app/src/ui.js` con los textos e iconos de 1 y 2 manos (`rotating` 🖐, `zooming` 👐, `panning` 🙌, `no-hand` 🔄), eliminando cualquier referencia a puño o pellizco en modo 3D.

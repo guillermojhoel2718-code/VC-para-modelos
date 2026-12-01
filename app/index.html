@@ -22,7 +22,16 @@
         </button>
         <div id="main-menu" class="dropdown-menu" role="menu" hidden>
           <div class="menu-group-label" role="presentation">MODELO 3D</div>
-          <div id="model-menu-list" class="menu-model-list" role="group" aria-label="Modelos 3D"></div>
+          <div id="model-menu-list" class="menu-model-list" role="group" aria-label="Modelos 3D">
+            <button type="button" role="menuitem" class="menu-item is-active" data-model-key="complejo" aria-pressed="true">
+              <span class="menu-item-indicator" aria-hidden="true">▶</span>
+              <span class="menu-item-label">Complejo</span>
+            </button>
+            <button type="button" role="menuitem" class="menu-item" data-model-key="educacion" aria-pressed="false">
+              <span class="menu-item-indicator" aria-hidden="true">▶</span>
+              <span class="menu-item-label">Edificio de Educación</span>
+            </button>
+          </div>
           <div class="menu-separator" role="separator"></div>
           <div class="menu-group-label" role="presentation">DOCUMENTACIÓN</div>
           <button type="button" role="menuitem" class="menu-item" data-section="planos">
@@ -80,7 +89,7 @@
   <!-- Barra de estado discreta inferior izquierda -->
   <p id="status" class="status-bar" data-state="idle" role="status" aria-live="polite">
     <span class="status-dot" aria-hidden="true"></span>
-    <span class="status-text">Sin mano · girando automáticamente</span>
+    <span class="status-text">Sin manos · girando automáticamente</span>
   </p>
 
   <!-- Panel de cámara flotante inferior derecha -->
@@ -95,19 +104,19 @@
       <div class="guide-group" data-guide-group="model">
         <div class="gesture-rule" data-rule="rotating" data-alt-rule="one-hand">
           <span class="rule-icon" aria-hidden="true">🖐</span>
-          <span class="rule-text"><strong>Mano abierta + mover</strong> → rotar</span>
-        </div>
-        <div class="gesture-rule" data-rule="panning">
-          <span class="rule-icon" aria-hidden="true">✊</span>
-          <span class="rule-text"><strong>Puño cerrado + mover</strong> → desplazar</span>
+          <span class="rule-text"><strong>1 mano + mover</strong> → rotar</span>
         </div>
         <div class="gesture-rule" data-rule="zooming" data-alt-rule="two-hands">
-          <span class="rule-icon" aria-hidden="true">🤏</span>
-          <span class="rule-text"><strong>Pellizco:</strong> separar = acercar, juntar = alejar (repite para seguir)</span>
+          <span class="rule-icon" aria-hidden="true">👐</span>
+          <span class="rule-text"><strong>2 manos: separar / juntar</strong> → acercar / alejar</span>
+        </div>
+        <div class="gesture-rule" data-rule="panning">
+          <span class="rule-icon" aria-hidden="true">🙌</span>
+          <span class="rule-text"><strong>2 manos juntas + mover</strong> → desplazar</span>
         </div>
         <div class="gesture-rule" data-rule="no-hand" data-alt-rule="idle">
           <span class="rule-icon" aria-hidden="true">🔄</span>
-          <span class="rule-text"><strong>Sin mano 5 s</strong> → giro automático</span>
+          <span class="rule-text"><strong>Sin manos 5 s</strong> → giro automático</span>
         </div>
       </div>
 

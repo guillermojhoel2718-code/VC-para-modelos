@@ -3,10 +3,12 @@ import { createCamera, createCameraControls } from "./camera-controls.js";
 import {
     createModelSelector,
     loadModelRegistry,
-    getInitialModelEntry
+    getInitialModelEntry,
+    normalizeModelRegistry
 } from "./model-selector.js";
 import * as modelLoader from "./model-loader.js";
 import { createAsciiBackground } from "./ascii-fx.js";
+import { initUI } from "./ui.js";
 
 // Estado global de la aplicación
 let scene = null;
@@ -14,6 +16,8 @@ let camera = null;
 let renderer = null;
 let cameraControls = null;
 let handController = null;
+let handControllerInitPromise = null;
+let lastHandControllerInitError = null;
 let ui = null;
 let asciiBg = null;
 
@@ -236,7 +240,8 @@ async function switchModel(key) {
         const result = await loadModelWithFallback(key, {
             onProgress: (event) => {
                 if (requestId !== currentLoadRequestId) return;
-                let progress = null;
+                // Usar NaN (indeterminado) cuando aún no hay total computable para no cerrar loadingPanel prematuramente
+                let progress = NaN;
                 if (event.lengthComputable && event.total > 0) {
                     progress = event.loaded / event.total;
                 } else if (event.loaded > 0) {
@@ -298,11 +303,19 @@ async function switchModel(key) {
  */
 async function toggleCamera() {
     if (!handController) {
-        await initHandController();
+        ui?.setCameraLoading?.(true);
+        try {
+            await initHandController();
+        } finally {
+            ui?.setCameraLoading?.(false);
+        }
     }
 
     if (!handController) {
-        ui?.showError?.("No se pudo inicializar el controlador de manos");
+        const reason = lastHandControllerInitError?.message
+            ? `: ${lastHandControllerInitError.message}`
+            : "";
+        ui?.showError?.(`No se pudo inicializar el controlador de manos${reason}`);
         return;
     }
 
@@ -329,6 +342,8 @@ async function toggleCamera() {
             ui?.setCameraActive?.(nowRunning);
             if (!nowRunning) {
                 ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
+            } else {
+                requestAnimationFrame(() => handleResize(getSceneContainer()));
             }
         } catch (error) {
             console.warn("Aviso al iniciar cámara:", error);
@@ -392,37 +407,41 @@ function resetCameraView() {
     }
 }
 
-async function initUIIntegration(models, initialKey) {
-    let uiModule = null;
+function initUIIntegration(models, initialKey) {
     try {
-        uiModule = await import("./ui.js");
-    } catch (err) {
-        console.warn("No se pudo cargar ui.js dinámicamente:", err);
+        ui = initUI({
+            models,
+            initialModelKey: initialKey,
+            onSelectModel: (key) => switchModel(key),
+            onStartCamera: () => toggleCamera(),
+            onResetCamera: () => resetCameraView(),
+            onReturnToModel: () => handleReturnToModel(),
+            onSectionChange: (section) => handleSectionChange(section)
+        });
+        return;
+    } catch (error) {
+        console.error("Fallo al inicializar ui.js, activando respaldo:", error);
     }
 
-    if (uiModule && typeof uiModule.initUI === "function") {
-        try {
-            ui = uiModule.initUI({
-                models,
-                initialModelKey: initialKey,
-                onSelectModel: (key) => switchModel(key),
-                onStartCamera: () => toggleCamera(),
-                onResetCamera: () => resetCameraView(),
-                onReturnToModel: () => handleReturnToModel(),
-                onSectionChange: (section) => handleSectionChange(section)
-            });
-            return;
-        } catch (error) {
-            console.warn("Fallo al inicializar ui.js, usando fallback:", error);
-        }
+    // Respaldo de emergencia solo si initUI lanzó excepción
+    const menuBtn = document.getElementById("main-menu-btn");
+    const dropdownMenu = document.getElementById("main-menu");
+    if (menuBtn && dropdownMenu) {
+        menuBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            dropdownMenu.hidden = !dropdownMenu.hidden;
+            menuBtn.setAttribute("aria-expanded", String(!dropdownMenu.hidden));
+        });
     }
 
-    // Fallback tolerante si ui.js no existe
     const fallbackSelector = createModelSelector({
         container: document.getElementById("model-menu-list") || document.getElementById("model-selector") || undefined,
         models,
         initialModelKey: initialKey,
-        onSelectModel: (config) => switchModel(config.key)
+        onSelectModel: (config) => {
+            if (dropdownMenu) dropdownMenu.hidden = true;
+            return switchModel(config.key);
+        }
     });
 
     const loadingPanel = document.getElementById("loading-panel");
@@ -455,7 +474,7 @@ async function initUIIntegration(models, initialKey) {
                     loadingPanel.hidden = true;
                 } else {
                     loadingPanel.hidden = false;
-                    if (loadingProgress) {
+                    if (loadingProgress && Number.isFinite(progress)) {
                         loadingProgress.value = Math.max(0, Math.min(1, progress));
                     }
                 }
@@ -519,40 +538,52 @@ function handleGesture(gesture) {
 }
 
 async function initHandController() {
+    if (handController) return handController;
+    if (handControllerInitPromise) return handControllerInitPromise;
+
     const video = document.getElementById("webcam");
     const overlayCanvas = document.getElementById("hand-overlay");
-    if (!video || !cameraControls) return;
+    if (!video || !cameraControls) return null;
 
-    try {
-        const handModule = await import("./hand-controls.js");
-        if (typeof handModule.createHandController === "function") {
-            handController = await handModule.createHandController({
-                video,
-                camera,
-                controls: cameraControls.controls,
-                overlayCanvas,
-                onStatus: (status) => {
-                    ui?.setHandStatus?.(status);
-                },
-                onGesture: handleGesture
-            });
+    handControllerInitPromise = (async () => {
+        try {
+            const handModule = await import("./hand-controls.js");
+            if (typeof handModule.createHandController === "function") {
+                handController = await handModule.createHandController({
+                    video,
+                    camera,
+                    controls: cameraControls.controls,
+                    overlayCanvas,
+                    onStatus: (status) => {
+                        ui?.setHandStatus?.(status);
+                    },
+                    onGesture: handleGesture
+                });
+                lastHandControllerInitError = null;
 
-            if (activeModel) {
-                handController.setObject?.(activeModel);
-            }
+                if (activeModel) {
+                    handController.setObject?.(activeModel);
+                }
 
-            if (typeof handController.setMode === "function") {
-                const currentMode = ui?.getMode?.() || "model";
-                try {
-                    handController.setMode(currentMode);
-                } catch (e) {
-                    console.warn("Aviso al fijar modo de gestos:", e);
+                if (typeof handController.setMode === "function") {
+                    const currentMode = ui?.getMode?.() || "model";
+                    try {
+                        handController.setMode(currentMode);
+                    } catch (e) {
+                        console.warn("Aviso al fijar modo de gestos:", e);
+                    }
                 }
             }
+        } catch (error) {
+            lastHandControllerInitError = error;
+            console.error("hand-controls.js no disponible o falló al inicializar:", error);
+        } finally {
+            handControllerInitPromise = null;
         }
-    } catch (error) {
-        console.warn("hand-controls.js no disponible o falló:", error);
-    }
+        return handController;
+    })();
+
+    return handControllerInitPromise;
 }
 
 function handleResize(container) {
@@ -670,37 +701,14 @@ async function init() {
     // Iniciar bucle de renderizado
     ensureRenderLoop();
 
-    // Cargar registro dinámico de modelos (getModelRegistry de AG-01 o modelos.json)
-    let registryLoadError = null;
-    try {
-        const loadedRegistry = await loadModelRegistry(modelLoader);
-        syncRegistryCache(loadedRegistry);
-    } catch (err) {
-        registryLoadError = err;
-        console.error("Error al leer el registro de modelos:", err);
-    }
+    // Sembrar respaldo inicial y cablear UI de inmediato (0 ms) sin bloquear por red
+    const seedRegistry = normalizeModelRegistry(modelLoader.DEFAULT_MODEL_REGISTRY || []);
+    syncRegistryCache(seedRegistry);
+    const seedInitialEntry = getInitialModelEntry(modelRegistry);
 
-    const initialEntry = getInitialModelEntry(modelRegistry);
+    initUIIntegration(modelRegistry, seedInitialEntry?.key ?? "complejo");
 
-    // Integración de UI y hand-controls
-    await initUIIntegration(modelRegistry, initialEntry?.key ?? null);
-    await initHandController();
-
-    if (registryLoadError) {
-        ui?.showError?.(
-            `⚠ No se pudo leer el registro de modelos: ${registryLoadError?.message || registryLoadError}`,
-            { preserveCamera: true }
-        );
-    } else if (initialEntry?.key) {
-        // Carga inicial: únicamente el modelo de menor "orden"
-        await switchModel(initialEntry.key);
-    } else {
-        ui?.showError?.("⚠ No hay modelos configurados en modelos.json.", {
-            preserveCamera: true
-        });
-    }
-
-    // Exponer objeto de depuración para validación e inspección
+    // Exponer objeto de depuración desde el inicio para inspección y pruebas
     window.__APP_3D__ = {
         scene,
         camera,
@@ -716,6 +724,41 @@ async function init() {
         onGesture: handleGesture,
         handleGesture
     };
+
+    // Inicializar controlador de manos en paralelo sin bloquear la UI
+    const handInitTask = initHandController();
+
+    // Cargar registro dinámico de modelos (getModelRegistry de AG-01 o modelos.json)
+    let registryLoadError = null;
+    try {
+        const loadedRegistry = await loadModelRegistry(modelLoader);
+        if (loadedRegistry.length > 0) {
+            syncRegistryCache(loadedRegistry);
+            const targetActiveKey = activeModelKey ?? getInitialModelEntry(modelRegistry)?.key ?? null;
+            ui?.setModels?.(modelRegistry, targetActiveKey);
+        }
+    } catch (err) {
+        registryLoadError = err;
+        console.error("Error al leer el registro de modelos:", err);
+    }
+
+    const initialEntry = getInitialModelEntry(modelRegistry);
+
+    if (registryLoadError && modelRegistry.length === 0) {
+        ui?.showError?.(
+            `⚠ No se pudo leer el registro de modelos: ${registryLoadError?.message || registryLoadError}`,
+            { preserveCamera: true }
+        );
+    } else if (initialEntry?.key && !activeModel && currentLoadRequestId === 0) {
+        // Carga inicial: únicamente el modelo de menor "orden"
+        await switchModel(initialEntry.key);
+    } else if (!initialEntry?.key) {
+        ui?.showError?.("⚠ No hay modelos configurados en modelos.json.", {
+            preserveCamera: true
+        });
+    }
+
+    await handInitTask;
 }
 
 init().catch((err) => {

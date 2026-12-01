@@ -86,19 +86,37 @@ export function resolvePublicAssetUrl(rawPath, customBaseUrl) {
         return rawPath;
     }
 
-    const cleanRel = rawPath.replace(/^\/+/, "");
-    const envBase = customBaseUrl ?? import.meta.env?.BASE_URL ?? "./";
+    const cleanRel = rawPath.trim().replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+    const rawBase = customBaseUrl ?? import.meta.env?.BASE_URL ?? "./";
+    const normalizedBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
 
     if (typeof window !== "undefined" && window.location?.href) {
         try {
-            return new URL(cleanRel, new URL(envBase, window.location.href)).href;
+            return new URL(cleanRel, new URL(normalizedBase, window.location.href)).href;
         } catch {
             // Recurrir a concatenación limpia si falla URL
         }
     }
 
-    const normalizedBase = envBase.endsWith("/") ? envBase : `${envBase}/`;
     return `${normalizedBase}${cleanRel}`;
+}
+
+/**
+ * Codifica rutas de archivos de planos o documentos (espacios, acentos, eñes, #, ?)
+ * preservando comas sin convertirlas a %2C para compatibilidad simultánea con
+ * Vite/sirv (decodeURI) y con el servidor portable serve.mjs (decodeURIComponent).
+ * @param {boolean} isPlans
+ * @param {string} rawFile
+ * @param {string} [customBaseUrl]
+ * @returns {string}
+ */
+export function resolveContentFileUrl(isPlans, rawFile, customBaseUrl) {
+    const folder = isPlans ? "planos" : "documentos";
+    const cleanFile = String(rawFile || "").trim().replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+    const encodedFile = encodeURI(cleanFile)
+        .replace(/#/g, "%23")
+        .replace(/\?/g, "%3F");
+    return resolvePublicAssetUrl(`${folder}/${encodedFile}`, customBaseUrl);
 }
 
 function normalizeRegistryEntry(rawEntry, index) {
@@ -191,9 +209,17 @@ export async function getModelRegistry(options = {}) {
         const fetcher = options.fetchImpl ?? globalThis.fetch;
 
         if (typeof fetcher === "function") {
+            const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const timeoutId = controller
+                ? setTimeout(() => controller.abort(), 4000)
+                : null;
             try {
-                const response = await fetcher(url);
-                if (response && response.ok) {
+                const response = await fetcher(
+                    url,
+                    controller ? { signal: controller.signal } : undefined
+                );
+                const contentType = response?.headers?.get?.("content-type") || "";
+                if (response && response.ok && !contentType.includes("text/html")) {
                     const data = await response.json();
                     const normalized = normalizeRegistryList(data);
                     if (normalized.length > 0) {
@@ -205,6 +231,10 @@ export async function getModelRegistry(options = {}) {
                 }
             } catch {
                 // Si modelos.json aún no existe o estamos en entorno sin red/archivo, usar respaldo interno
+            } finally {
+                if (timeoutId !== null) {
+                    clearTimeout(timeoutId);
+                }
             }
         }
 
@@ -393,10 +423,12 @@ export async function loadModel(
 
     const resolvedGlb = entry?.glb
         ? resolvePublicAssetUrl(entry.glb, baseUrl)
-        : (legacyConfig?.glbPath ?? "");
+        : (legacyConfig?.glbPath ? resolvePublicAssetUrl(legacyConfig.glbPath, baseUrl) : "");
     const resolvedFbx = entry?.fbx
         ? resolvePublicAssetUrl(entry.fbx, baseUrl)
-        : (legacyConfig?.fbxPath ?? legacyConfig?.path ?? "");
+        : (legacyConfig?.fbxPath
+            ? resolvePublicAssetUrl(legacyConfig.fbxPath, baseUrl)
+            : (legacyConfig?.path ? resolvePublicAssetUrl(legacyConfig.path, baseUrl) : ""));
 
     const defaultEntry = DEFAULT_MODEL_REGISTRY.find((d) => d.key === key);
     const registryCustomizedGlb = Boolean(entry?.glb && defaultEntry && entry.glb !== defaultEntry.glb);

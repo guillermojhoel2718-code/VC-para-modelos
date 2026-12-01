@@ -5,16 +5,17 @@
 import { createCarousel } from "./carousel.js";
 import { createAsciiLogo, formatAsciiProgressBar, scrambleText } from "./ascii-fx.js";
 import { createModelSelector, loadModelRegistry } from "./model-selector.js";
+import { resolvePublicAssetUrl, resolveContentFileUrl } from "./model-loader.js";
 
 const HAND_MESSAGES = {
-  idle: "Sin mano · girando automáticamente",
+  idle: "Sin manos · girando automáticamente",
   loading: "Preparando visión por computadora…",
-  "no-hand": "Sin mano · girando automáticamente",
-  "one-hand": "1 mano · rotar",
-  "two-hands": "2 manos · zoom",
-  rotating: "Mano detectada · rotando",
-  zooming: "Pellizco detectado · zoom",
-  panning: "Puño detectado · desplazando",
+  "no-hand": "Sin manos · girando automáticamente",
+  "one-hand": "1 mano detectada · rotando",
+  "two-hands": "2 manos · separar acerca, juntar aleja",
+  rotating: "1 mano detectada · rotando",
+  zooming: "2 manos · separar acerca, juntar aleja",
+  panning: "2 manos juntas · desplazando",
   carousel: "Control gestual en carrusel activo",
   error: "⚠ Cámara no disponible · usa el mouse"
 };
@@ -24,7 +25,7 @@ function formatWarningText(message, fallback) {
   return base.startsWith("⚠") ? base : `⚠ ${base}`;
 }
 
-const BASE_URL = import.meta.env.BASE_URL || "./";
+export { resolveContentFileUrl };
 
 export function initUI({
   models = null,
@@ -50,6 +51,12 @@ export function initUI({
       dropdownMenu.insertBefore(modelMenuList, separator);
     } else {
       dropdownMenu.prepend(modelMenuList);
+    }
+  }
+  if (dropdownMenu && modelMenuList) {
+    // Limpiar posibles botones estáticos heredados fuera de #model-menu-list
+    for (const staleBtn of dropdownMenu.querySelectorAll(":scope > [data-model-key]")) {
+      staleBtn.remove();
     }
   }
 
@@ -99,7 +106,7 @@ export function initUI({
     initialModelKey,
     onSelectModel: (entry) => {
       showSection("modelo");
-      onSelectModel(entry.key);
+      return onSelectModel(entry.key);
     }
   });
 
@@ -118,7 +125,7 @@ export function initUI({
   }
 
   // Generar arte ASCII del logo para la pantalla de carga una sola vez
-  const logoUrl = `${BASE_URL}brand/logo-chichimecas.png`;
+  const logoUrl = resolvePublicAssetUrl("brand/logo-chichimecas.png");
   createAsciiLogo(logoUrl, { targetCols: 36, targetRows: 16 }).then((asciiArt) => {
     if (loadingAsciiLogo && asciiArt) {
       loadingAsciiLogo.textContent = asciiArt;
@@ -414,7 +421,9 @@ export function initUI({
 
     const isPlans = section === "planos";
     const titleText = isPlans ? "Planos Arquitectónicos" : "Documentos del Proyecto";
-    const dataPath = `${BASE_URL}${isPlans ? "planos/planos.json" : "documentos/documentos.json"}`;
+    const dataPath = resolvePublicAssetUrl(
+      isPlans ? "planos/planos.json" : "documentos/documentos.json"
+    );
 
     if (contentTitle) {
       scrambleText(contentTitle, titleText, 400);
@@ -430,13 +439,19 @@ export function initUI({
 
     fetch(dataPath)
       .then((res) => {
-        if (!res.ok) throw new Error(`No se pudo leer ${titleText.toLowerCase()}`);
+        const contentType = res.headers?.get?.("content-type") || "";
+        if (!res.ok || contentType.includes("text/html")) {
+          throw new Error(`No se pudo leer ${titleText.toLowerCase()} (HTTP ${res.status})`);
+        }
         return res.json();
       })
       .then((items) => {
+        if (currentSection !== section) return;
         renderCarousel(Array.isArray(items) ? items : [], isPlans);
       })
-      .catch(() => {
+      .catch((err) => {
+        console.error(`Error al cargar catálogo de ${section} (${dataPath}):`, err);
+        if (currentSection !== section) return;
         renderEmpty(isPlans ? "Aún no hay planos disponibles" : "Aún no hay documentos disponibles");
       });
   }
@@ -480,7 +495,7 @@ export function initUI({
   function openImageViewer(item, isPlans) {
     if (!imageViewer || !item) return;
     const rawFile = item.archivo || "";
-    const localPath = `${BASE_URL}${isPlans ? "planos" : "documentos"}/${encodeURIComponent(rawFile).replace(/%2F/g, "/")}`;
+    const localPath = resolveContentFileUrl(isPlans, rawFile);
 
     const img = imageViewer.querySelector("img");
     if (img) {
@@ -495,7 +510,7 @@ export function initUI({
     clearActivePdfViewer();
 
     const rawFile = item.archivo || "";
-    const localPath = `${BASE_URL}${isPlans ? "planos" : "documentos"}/${encodeURIComponent(rawFile).replace(/%2F/g, "/")}`;
+    const localPath = resolveContentFileUrl(isPlans, rawFile);
     const sizeStr = Number.isFinite(item.tamanoMB)
       ? `${item.tamanoMB.toFixed(1)} MB`
       : (item.tamanoMB ? `${item.tamanoMB} MB` : "");
@@ -548,12 +563,29 @@ export function initUI({
     iframe.className = "document-frame";
     iframe.src = localPath;
     iframe.title = item.titulo;
-    iframe.loading = "lazy";
 
     container.append(toolbar, iframe);
     contentItems.hidden = true;
     contentSection.appendChild(container);
     activePdfViewer = container;
+
+    // Evitar que un archivo PDF ausente cargue index.html recursivamente en Vite SPA fallback
+    fetch(localPath, { method: "HEAD" })
+      .then((res) => {
+        if (activePdfViewer !== container) return;
+        const contentType = res.headers?.get?.("content-type") || "";
+        if (!res.ok || contentType.includes("text/html")) {
+          iframe.src = "about:blank";
+          iframe.remove();
+          const missingMsg = document.createElement("p");
+          missingMsg.className = "empty-state";
+          missingMsg.textContent = `⚠ El archivo "${rawFile}" no está disponible localmente.`;
+          container.appendChild(missingMsg);
+        }
+      })
+      .catch(() => {
+        // Ignorar si el protocolo no admite HEAD
+      });
   }
 
   // =========================================================================
@@ -593,7 +625,11 @@ export function initUI({
     }
   }
 
-  webcam?.addEventListener("error", () => showError());
+  webcam?.addEventListener("error", () => {
+    if (webcam.srcObject) {
+      showError();
+    }
+  });
 
   return {
     setActiveModel,

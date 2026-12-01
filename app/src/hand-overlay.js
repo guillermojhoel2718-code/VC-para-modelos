@@ -1,10 +1,9 @@
 /**
  * @file hand-overlay.js
- * Visualización en canvas 2D de landmarks (21 puntos), conexiones óseas de la mano,
- * resaltado específico para pulgar e índice, línea conectora de pellizco con intensidad
- * dinámica y etiqueta del gesto activo.
- * Paleta sobria basada en azul #156082 (esqueleto en azul claro legible) y naranja #e5871b (acento de pellizco/zoom).
- * Cero tonos verdes.
+ * Visualización en canvas 2D de landmarks (21 puntos) y conexiones óseas para 1 o 2 manos,
+ * línea conectora en naranja (#e5871b) entre los centros de palma durante el zoom a dos manos,
+ * línea de pellizco en modo carrusel y etiqueta del gesto activo.
+ * Paleta estricta: familia azul #156082 y acento naranja #e5871b. Cero tonos verdes.
  */
 
 export const HAND_CONNECTIONS = Object.freeze([
@@ -22,10 +21,11 @@ export const HAND_CONNECTIONS = Object.freeze([
     [5, 9], [9, 13], [13, 17]
 ]);
 
+const PALM_CENTER_INDICES = [0, 5, 9, 13, 17];
+
 const HAND_THEMES = [
     {
-        // Mano principal: Azul claro legible derivado de #156082
-        stroke: "rgba(68, 169, 212, 0.85)",
+        stroke: "rgba(68, 169, 212, 0.88)",
         joint: "#38a2cb",
         jointCore: "#eaf6fc",
         badgeBg: "rgba(10, 31, 43, 0.92)",
@@ -33,13 +33,12 @@ const HAND_THEMES = [
         badgeText: "#44a9d4"
     },
     {
-        // Respaldo secundario
-        stroke: "rgba(56, 145, 182, 0.85)",
+        stroke: "rgba(94, 163, 199, 0.88)",
         joint: "#2b7d9f",
         jointCore: "#dcf0f9",
         badgeBg: "rgba(10, 31, 43, 0.92)",
-        badgeBorder: "#38a2cb",
-        badgeText: "#38a2cb"
+        badgeBorder: "#5ea3c7",
+        badgeText: "#5ea3c7"
     }
 ];
 
@@ -54,8 +53,6 @@ const GESTURE_LABELS = {
 
 /**
  * Determina si el canvas tiene aplicado un reflejo horizontal vía CSS (scaleX(-1)).
- * @param {HTMLCanvasElement} canvas
- * @returns {boolean}
  */
 function isCanvasCssMirrored(canvas) {
     if (typeof window === "undefined" || !canvas) return false;
@@ -63,6 +60,20 @@ function isCanvasCssMirrored(canvas) {
     if (!style) return false;
     const tr = style.transform || "";
     return tr !== "none" && (tr.includes("matrix(-1") || tr.includes("scaleX(-1)"));
+}
+
+function computePixelPalmCenter(points) {
+    let sumX = 0;
+    let sumY = 0;
+    for (const idx of PALM_CENTER_INDICES) {
+        const pt = points[idx] || points[0] || { x: 0, y: 0 };
+        sumX += pt.x;
+        sumY += pt.y;
+    }
+    return {
+        x: sumX / PALM_CENTER_INDICES.length,
+        y: sumY / PALM_CENTER_INDICES.length
+    };
 }
 
 /**
@@ -97,15 +108,60 @@ export function createHandOverlay(canvas, video) {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
 
+    function drawBadge(text, badgeX, badgeY, mode, cssMirrored, theme) {
+        ctx.save();
+        ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        const paddingX = 10;
+        const textMetrics = ctx.measureText(text);
+        const badgeWidth = textMetrics.width + paddingX * 2;
+        const badgeHeight = 22;
+
+        if (cssMirrored) {
+            ctx.translate(badgeX, badgeY);
+            ctx.scale(-1, 1);
+            ctx.translate(-badgeX, -badgeY);
+        }
+
+        ctx.beginPath();
+        const rx = badgeX - badgeWidth / 2;
+        const ry = badgeY - badgeHeight / 2;
+        const r = badgeHeight / 2;
+        ctx.roundRect(rx, ry, badgeWidth, badgeHeight, r);
+
+        if (mode === "zooming" || mode === "two-hands") {
+            ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
+            ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = "#e5871b";
+            ctx.stroke();
+            ctx.fillStyle = "#e5871b";
+        } else if (mode === "panning") {
+            ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
+            ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = "#44a9d4";
+            ctx.stroke();
+            ctx.fillStyle = "#44a9d4";
+        } else {
+            ctx.fillStyle = theme.badgeBg;
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = theme.badgeBorder;
+            ctx.stroke();
+            ctx.fillStyle = theme.badgeText;
+        }
+
+        ctx.fillText(text, badgeX, badgeY);
+        ctx.restore();
+    }
+
     /**
-     * Dibuja landmarks, esqueleto, indicador de pellizco entre pulgar e índice y badge.
-     * @param {Object} params
-     * @param {Array<Array<{x: number, y: number, z?: number}>>} params.hands
-     * @param {string} params.mode - "no-hand" | "rotating" | "panning" | "zooming" | "carousel"
-     * @param {number} [params.pinchRatio=1.0] - Distancia pulgar-índice normalizada
-     * @param {number} [params.fistRatio=1.0] - Relación de puño cerrado
+     * Dibuja esqueletos de ambas manos, línea naranja entre centros de palma en zoom a dos manos y badge.
      */
-    function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0, fistRatio = 1.0 } = {}) {
+    function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0 } = {}) {
         if (!ctx || !canvas) return;
         clear();
 
@@ -118,25 +174,39 @@ export function createHandOverlay(canvas, video) {
         const cssMirrored = isCanvasCssMirrored(canvas);
         const gestureText = GESTURE_LABELS[mode] || null;
 
-        // Factor de intensidad del pellizco: 0 (abierto/inactivo) a 1 (cerrado/naranja intenso)
+        // El resaltado de pellizco pulgar-índice solo aplica en modo carrusel (pinch-tap)
         const safePinch = Number.isFinite(pinchRatio) ? pinchRatio : 1.0;
-        const pinchFactor = Math.max(0, Math.min(1, (0.62 - safePinch) / (0.62 - 0.42)));
+        const carouselPinchFactor = mode === "carousel"
+            ? Math.max(0, Math.min(1, (0.62 - safePinch) / (0.62 - 0.42)))
+            : 0;
+
+        const mappedHands = [];
 
         hands.forEach((landmarks, handIndex) => {
             if (!Array.isArray(landmarks) || landmarks.length < 21) return;
 
             const theme = HAND_THEMES[handIndex % HAND_THEMES.length];
-
-            // Mapeo a píxeles. Si el canvas no está espejado por CSS, invertimos X en píxeles.
             const points = landmarks.map((pt) => {
-                const normX = cssMirrored ? pt.x : 1 - pt.x;
+                const rawX = Number.isFinite(pt?.x) ? pt.x : 0.5;
+                const rawY = Number.isFinite(pt?.y) ? pt.y : 0.5;
+                const normX = cssMirrored ? rawX : 1 - rawX;
                 return {
                     x: normX * width,
-                    y: pt.y * height
+                    y: rawY * height
                 };
             });
 
-            // 1. Conexiones óseas base (azul claro legible #44a9d4)
+            mappedHands.push({
+                points,
+                palmCenter: computePixelPalmCenter(points),
+                theme
+            });
+        });
+
+        if (mappedHands.length === 0) return;
+
+        // 1. Dibujar esqueleto y articulaciones de cada mano detectada
+        mappedHands.forEach(({ points, theme }) => {
             ctx.save();
             ctx.beginPath();
             ctx.lineWidth = 2.2;
@@ -155,67 +225,55 @@ export function createHandOverlay(canvas, video) {
             ctx.stroke();
             ctx.restore();
 
-            // 2. Línea conectora de pellizco entre pulgar (4) e índice (8) en naranja #e5871b
+            // Línea de pellizco naranja únicamente en modo carrusel
             const thumbTip = points[4];
             const indexTip = points[8];
-            if (thumbTip && indexTip && pinchFactor > 0.05) {
+            if (thumbTip && indexTip && carouselPinchFactor > 0.05) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.moveTo(thumbTip.x, thumbTip.y);
                 ctx.lineTo(indexTip.x, indexTip.y);
-
-                const lineAlpha = (0.25 + 0.75 * pinchFactor).toFixed(2);
+                const lineAlpha = (0.25 + 0.75 * carouselPinchFactor).toFixed(2);
                 ctx.strokeStyle = `rgba(229, 135, 27, ${lineAlpha})`;
-                ctx.lineWidth = 1.8 + 2.4 * pinchFactor;
+                ctx.lineWidth = 1.8 + 2.4 * carouselPinchFactor;
                 ctx.lineCap = "round";
-
-                if (pinchFactor > 0.35) {
+                if (carouselPinchFactor > 0.35) {
                     ctx.shadowColor = "#e5871b";
-                    ctx.shadowBlur = 10 * pinchFactor;
+                    ctx.shadowBlur = 10 * carouselPinchFactor;
                 }
                 ctx.stroke();
                 ctx.restore();
             }
 
-            // 3. Nodos / landmarks con resaltado en pulgar e índice
             points.forEach((pt, idx) => {
-                const isThumbTip = idx === 4;
-                const isIndexTip = idx === 8;
+                const isThumbOrIndexTip = idx === 4 || idx === 8;
                 const isThumbOrIndex = idx >= 1 && idx <= 8;
                 const isJointRoot = idx === 0 || idx === 9 || idx === 13 || idx === 17;
 
                 ctx.save();
                 ctx.beginPath();
 
-                if ((isThumbTip || isIndexTip) && pinchFactor > 0.1) {
-                    // Puntas con pellizco activo: acento naranja #e5871b
-                    const tipRadius = 4.5 + 2.5 * pinchFactor;
+                if (isThumbOrIndexTip && carouselPinchFactor > 0.1) {
+                    const tipRadius = 4.5 + 2.5 * carouselPinchFactor;
                     ctx.arc(pt.x, pt.y, tipRadius, 0, Math.PI * 2);
-                    const tipAlpha = (0.45 + 0.55 * pinchFactor).toFixed(2);
+                    const tipAlpha = (0.45 + 0.55 * carouselPinchFactor).toFixed(2);
                     ctx.fillStyle = `rgba(229, 135, 27, ${tipAlpha})`;
-                    if (pinchFactor > 0.3) {
-                        ctx.shadowColor = "#e5871b";
-                        ctx.shadowBlur = 8 * pinchFactor;
-                    }
                     ctx.fill();
 
-                    // Núcleo claro
                     ctx.beginPath();
                     ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
                     ctx.fillStyle = "#fff6eb";
                     ctx.fill();
                 } else if (isThumbOrIndex) {
-                    // Falanges de dedos principales en azul claro
-                    ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
+                    ctx.arc(pt.x, pt.y, 3.3, 0, Math.PI * 2);
                     ctx.fillStyle = "#38a2cb";
                     ctx.fill();
 
                     ctx.beginPath();
-                    ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2);
+                    ctx.arc(pt.x, pt.y, 1.7, 0, Math.PI * 2);
                     ctx.fillStyle = "#eaf6fc";
                     ctx.fill();
                 } else {
-                    // Demás puntos de la mano
                     const radius = isJointRoot ? 3.5 : 2.5;
                     ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
                     ctx.fillStyle = theme.joint;
@@ -228,66 +286,80 @@ export function createHandOverlay(canvas, video) {
                 }
                 ctx.restore();
             });
+        });
 
-            // 4. Etiqueta / badge del gesto activo
-            if (gestureText) {
-                const minY = Math.min(...points.map((p) => p.y));
-                const wrist = points[0];
-                const badgeX = wrist.x;
-                const badgeY = Math.max(22, minY - 18);
+        // 2. Línea conectora entre centros de palma cuando hay dos manos
+        const isTwoHandZoom = mappedHands.length >= 2 && (mode === "zooming" || mode === "two-hands");
+        const isTwoHandPan = mappedHands.length >= 2 && mode === "panning";
 
+        if (isTwoHandZoom || isTwoHandPan) {
+            const c1 = mappedHands[0].palmCenter;
+            const c2 = mappedHands[1].palmCenter;
+            const midX = (c1.x + c2.x) * 0.5;
+            const midY = (c1.y + c2.y) * 0.5;
+
+            ctx.save();
+            ctx.lineCap = "round";
+
+            if (isTwoHandZoom) {
+                // Línea naranja #e5871b entre los centros de palma durante el zoom a dos manos
+                ctx.strokeStyle = "rgba(229, 135, 27, 0.92)";
+                ctx.lineWidth = 3.2;
+                ctx.shadowColor = "#e5871b";
+                ctx.shadowBlur = 10;
+            } else {
+                // Línea azul claro entre centros de palma durante el pan a dos manos
+                ctx.strokeStyle = "rgba(68, 169, 212, 0.72)";
+                ctx.lineWidth = 2.4;
+            }
+
+            ctx.beginPath();
+            ctx.moveTo(c1.x, c1.y);
+            ctx.lineTo(c2.x, c2.y);
+            ctx.stroke();
+            ctx.restore();
+
+            // Nodos en centros de palma y punto medio de referencia
+            const accentColor = isTwoHandZoom ? "#e5871b" : "#44a9d4";
+            const coreColor = isTwoHandZoom ? "#fff6eb" : "#eaf6fc";
+
+            for (const node of [c1, c2, { x: midX, y: midY, isMid: true }]) {
                 ctx.save();
-                ctx.font = "bold 12px system-ui, -apple-system, sans-serif";
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-
-                const paddingX = 10;
-                const textMetrics = ctx.measureText(gestureText);
-                const badgeWidth = textMetrics.width + paddingX * 2;
-                const badgeHeight = 22;
-
-                if (cssMirrored) {
-                    ctx.translate(badgeX, badgeY);
-                    ctx.scale(-1, 1);
-                    ctx.translate(-badgeX, -badgeY);
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, node.isMid ? 4.5 : 5.5, 0, Math.PI * 2);
+                ctx.fillStyle = accentColor;
+                if (isTwoHandZoom) {
+                    ctx.shadowColor = "#e5871b";
+                    ctx.shadowBlur = 8;
                 }
+                ctx.fill();
 
                 ctx.beginPath();
-                const rx = badgeX - badgeWidth / 2;
-                const ry = badgeY - badgeHeight / 2;
-                const r = badgeHeight / 2;
-                ctx.roundRect(rx, ry, badgeWidth, badgeHeight, r);
-
-                if (mode === "zooming" || pinchFactor > 0.6) {
-                    // Badge en modo Zoom: acento naranja #e5871b
-                    ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
-                    ctx.fill();
-                    ctx.lineWidth = 1.8;
-                    ctx.strokeStyle = "#e5871b";
-                    ctx.stroke();
-                    ctx.fillStyle = "#e5871b";
-                } else if (mode === "panning") {
-                    // Badge en modo Desplazar: azul claro nítido
-                    ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
-                    ctx.fill();
-                    ctx.lineWidth = 1.8;
-                    ctx.strokeStyle = "#44a9d4";
-                    ctx.stroke();
-                    ctx.fillStyle = "#44a9d4";
-                } else {
-                    // Modo rotar o carrusel
-                    ctx.fillStyle = theme.badgeBg;
-                    ctx.fill();
-                    ctx.lineWidth = 1.5;
-                    ctx.strokeStyle = theme.badgeBorder;
-                    ctx.stroke();
-                    ctx.fillStyle = theme.badgeText;
-                }
-
-                ctx.fillText(gestureText, badgeX, badgeY);
+                ctx.arc(node.x, node.y, 2.2, 0, Math.PI * 2);
+                ctx.fillStyle = coreColor;
+                ctx.fill();
                 ctx.restore();
             }
-        });
+        }
+
+        // 3. Badge de gesto activo (centrado entre manos si hay 2, o sobre la mano activa si hay 1)
+        if (gestureText) {
+            if (mappedHands.length >= 2) {
+                const c1 = mappedHands[0].palmCenter;
+                const c2 = mappedHands[1].palmCenter;
+                const minY1 = Math.min(...mappedHands[0].points.map((p) => p.y));
+                const minY2 = Math.min(...mappedHands[1].points.map((p) => p.y));
+                const badgeX = (c1.x + c2.x) * 0.5;
+                const badgeY = Math.max(22, Math.min(minY1, minY2) - 18);
+                drawBadge(gestureText, badgeX, badgeY, mode, cssMirrored, mappedHands[0].theme);
+            } else {
+                const first = mappedHands[0];
+                const minY = Math.min(...first.points.map((p) => p.y));
+                const badgeX = first.points[0].x;
+                const badgeY = Math.max(22, minY - 18);
+                drawBadge(gestureText, badgeX, badgeY, mode, cssMirrored, first.theme);
+            }
+        }
     }
 
     function dispose() {

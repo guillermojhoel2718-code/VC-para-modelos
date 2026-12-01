@@ -9,13 +9,26 @@ export const MAX_VISIBLE_MENU_MODELS = 6;
  * mientras model-loader.js aún no exporte getModelRegistry().
  */
 export async function fetchModelRegistryJson() {
-    const base = import.meta.env.BASE_URL || "./";
-    const prefix = base.endsWith("/") ? base : `${base}/`;
-    const response = await fetch(`${prefix}models/modelos.json`);
-    if (!response.ok) {
-        throw new Error(`No se pudo leer models/modelos.json (HTTP ${response.status})`);
+    const rawBase = import.meta.env?.BASE_URL || "./";
+    const prefix = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+    const url = typeof window !== "undefined" && window.location?.href
+        ? new URL("models/modelos.json", new URL(prefix, window.location.href)).href
+        : `${prefix}models/modelos.json`;
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
+    try {
+        const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+        const contentType = response.headers?.get?.("content-type") || "";
+        if (!response.ok || contentType.includes("text/html")) {
+            throw new Error(`No se pudo leer models/modelos.json (HTTP ${response.status})`);
+        }
+        return await response.json();
+    } finally {
+        if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+        }
     }
-    return await response.json();
 }
 
 /**

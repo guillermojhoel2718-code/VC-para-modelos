@@ -5,27 +5,54 @@ import { createHandOverlay, HAND_CONNECTIONS } from "../src/hand-overlay.js";
 assert.ok(Array.isArray(HAND_CONNECTIONS), "HAND_CONNECTIONS debe ser un arreglo");
 assert.equal(HAND_CONNECTIONS.length, 21, "Debe haber exactamente 21 conexiones óseas");
 
-// 2. Mock de contexto 2D y detector de colores verdes
+// 2. Mock detallado de contexto 2D para inspeccionar trazos y colores
 let clearRectCalled = false;
 let drawnArcs = 0;
-let drawnLines = 0;
+const segments = [];
 const recordedColors = [];
+let currentStrokeStyle = "";
+let lastMove = null;
+
+function resetRecording() {
+    clearRectCalled = false;
+    drawnArcs = 0;
+    segments.length = 0;
+    recordedColors.length = 0;
+    currentStrokeStyle = "";
+    lastMove = null;
+}
 
 const mockContext = {
     save() {},
     restore() {},
-    beginPath() {},
-    moveTo() { drawnLines++; },
-    lineTo() { drawnLines++; },
+    beginPath() { lastMove = null; },
+    moveTo(x, y) { lastMove = { x, y }; },
+    lineTo(x, y) {
+        if (lastMove) {
+            segments.push({
+                x1: lastMove.x,
+                y1: lastMove.y,
+                x2: x,
+                y2: y,
+                stroke: currentStrokeStyle
+            });
+        }
+        lastMove = { x, y };
+    },
     stroke() {},
     fill() {},
     arc() { drawnArcs++; },
     roundRect() {},
     fillText() {},
+    translate() {},
+    scale() {},
     measureText(text) { return { width: text.length * 8 }; },
     clearRect() { clearRectCalled = true; },
     set lineWidth(v) {},
-    set strokeStyle(v) { recordedColors.push(String(v)); },
+    set strokeStyle(v) {
+        currentStrokeStyle = String(v);
+        recordedColors.push(currentStrokeStyle);
+    },
     set fillStyle(v) { recordedColors.push(String(v)); },
     set lineCap(v) {},
     set lineJoin(v) {},
@@ -40,8 +67,7 @@ const mockCanvas = {
     width: 640,
     height: 480,
     getContext(type) {
-        if (type === "2d") return mockContext;
-        return null;
+        return type === "2d" ? mockContext : null;
     }
 };
 
@@ -60,45 +86,51 @@ assert.equal(mockCanvas.height, 720, "height debe coincidir con videoHeight");
 overlay.clear();
 assert.ok(clearRectCalled, "clearRect debe ser ejecutado");
 
-// 4. Prueba sin manos
-overlay.draw({ hands: [], mode: "no-hand" });
+// Helpers de manos en posiciones separadas (izquierda y derecha)
+const leftHand = Array.from({ length: 21 }, (_, i) => ({ x: 0.25, y: 0.45 + i * 0.005 }));
+const rightHand = Array.from({ length: 21 }, (_, i) => ({ x: 0.75, y: 0.45 + i * 0.005 }));
 
-// Helper de mano con 21 landmarks
-const dummyHand = Array.from({ length: 21 }, (_, i) => ({ x: 0.5, y: 0.5 + i * 0.01 }));
+// 4. Prueba con 1 mano en modo rotating (Rotar)
+resetRecording();
+overlay.draw({ hands: [leftHand], mode: "rotating", pinchRatio: 0.25 });
+const singleHandArcs = drawnArcs;
+const singleHandSegments = segments.length;
+assert.ok(singleHandArcs > 0, "Debe dibujar arcos para 1 mano");
+assert.equal(singleHandSegments, 21, "Con 1 mano en modo rotating debe dibujar exactamente las 21 conexiones óseas (sin línea de pellizco)");
+const hasOrangeInSingleRotate = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
+assert.equal(hasOrangeInSingleRotate, false, "En modo rotating de 1 mano no debe aparecer línea naranja de pellizco");
 
-// 5. Prueba con mano abierta en modo rotating (Rotar)
-drawnArcs = 0;
-drawnLines = 0;
-overlay.draw({ hands: [dummyHand], mode: "rotating", pinchRatio: 0.85 });
-assert.ok(drawnArcs > 0, "Debe dibujar arcos para los landmarks en rotating");
-assert.ok(drawnLines > 0, "Debe dibujar líneas de conexiones");
+// 5. Prueba con AMBAS MANOS en modo zooming: dibuja ambas manos + línea naranja entre centros de palma
+resetRecording();
+overlay.draw({ hands: [leftHand, rightHand], mode: "zooming" });
+assert.ok(drawnArcs >= singleHandArcs * 2, "Debe dibujar articulaciones de AMBAS manos");
+assert.equal(segments.length, 42 + 1, "Debe dibujar 21x2 conexiones óseas + 1 línea conectora entre palmas");
 
-// 6. Prueba en modo panning (Desplazar)
-drawnArcs = 0;
-drawnLines = 0;
-overlay.draw({ hands: [dummyHand], mode: "panning", pinchRatio: 0.85 });
-assert.ok(drawnArcs > 0, "Debe dibujar arcos en panning");
-assert.ok(drawnLines > 0, "Debe dibujar líneas en panning");
+const palmConnector = segments[segments.length - 1];
+assert.ok(
+    palmConnector.stroke.includes("229, 135, 27") || palmConnector.stroke.includes("e5871b"),
+    `La línea entre los centros de palma en modo zooming debe ser naranja (#e5871b), se obtuvo: ${palmConnector.stroke}`
+);
+// Como cssMirrored es false en Node, X se espeja: 1 - 0.25 = 0.75 (960 px) y 1 - 0.75 = 0.25 (320 px)
+assert.ok(Math.abs(palmConnector.x1 - 960) < 2 && Math.abs(palmConnector.x2 - 320) < 2, "La línea naranja debe conectar exactamente los centros de palma de ambas manos");
 
-// 7. Prueba con pellizco en modo zooming (línea naranja #e5871b activa)
-drawnArcs = 0;
-drawnLines = 0;
-overlay.draw({ hands: [dummyHand], mode: "zooming", pinchRatio: 0.25 });
-assert.ok(drawnArcs > 0, "Debe dibujar arcos en zooming");
-assert.ok(drawnLines > 0, "Debe dibujar línea de pellizco");
+// 6. Prueba con AMBAS MANOS en modo panning: dibuja ambas manos + línea azul claro (sin naranja)
+resetRecording();
+overlay.draw({ hands: [leftHand, rightHand], mode: "panning" });
+assert.equal(segments.length, 42 + 1, "En panning a 2 manos debe dibujar esqueletos de ambas manos + conector");
+const hasOrangeInPan = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
+assert.equal(hasOrangeInPan, false, "En modo panning no debe usarse naranja en la línea entre palmas");
 
-// Verificar presencia de naranja #e5871b en los colores usados durante zooming
-const hasOrange = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
-assert.ok(hasOrange, "En modo zooming debe usarse el acento naranja #e5871b");
+// 7. Prueba en modo carousel con pellizco activo (conserva línea naranja de pinch-tap)
+resetRecording();
+overlay.draw({ hands: [leftHand], mode: "carousel", pinchRatio: 0.25 });
+const hasOrangeInCarousel = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
+assert.ok(hasOrangeInCarousel, "En modo carousel el pellizco sigue mostrando retroalimentación naranja");
 
-// 8. Prueba en modo carousel
-drawnArcs = 0;
-drawnLines = 0;
-overlay.draw({ hands: [dummyHand], mode: "carousel", pinchRatio: 0.80 });
-assert.ok(drawnArcs > 0);
-assert.ok(drawnLines > 0);
-
-// 9. Verificación estricta: CERO verde (#39ff88 o derivados)
+// 8. Verificación estricta: CERO verde (#39ff88 o derivados) en todos los modos
+for (const mode of ["rotating", "panning", "zooming", "carousel"]) {
+    overlay.draw({ hands: [leftHand, rightHand], mode, pinchRatio: 0.25 });
+}
 const hasGreen = recordedColors.some((c) =>
     c.toLowerCase().includes("39ff88") ||
     c.toLowerCase().includes("green") ||
@@ -106,7 +138,7 @@ const hasGreen = recordedColors.some((c) =>
 );
 assert.equal(hasGreen, false, "El overlay NO debe contener tonos verdes ni #39ff88");
 
-// 10. Limpieza
+// 9. Limpieza
 overlay.dispose();
 
-console.log("hand-overlay tests passed successfully: CERO VERDE, PALETA AZUL Y NARANJA VERIFICADA (OK).");
+console.log("hand-overlay tests passed successfully: AMBAS MANOS + LÍNEA NARANJA ENTRE PALMAS EN ZOOM + CERO VERDE (OK).");

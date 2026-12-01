@@ -1,29 +1,29 @@
 # CLAUDE.md — Web de presentación del Centro Comunitario San Luis
 
-## Estado actual (actualizado 2026-11-30)
+## Estado actual (actualizado 2026-12-01)
 
 - **Qué funciona:**
-  - Carga y visualización 3D fluida de Complejo (maqueta general), Edificio de Educación (detalle) y cualquier modelo registrado en `app/public/models/modelos.json` con Three.js.
+  - Carga y visualización 3D fluida de Complejo (maqueta general), Edificio de Educación (detalle) y cualquier modelo registrado en `app/public/models/modelos.json` con Three.js, arrancando de inmediato con semillas base sin bloquear la interfaz (`timeout` de `4 s` en `modelos.json` e importación estática de `ui.js`).
   - Modelos optimizados en formato GLB con compresión Meshopt (~18 MB totales, carga en ~70 ms) con respaldo automático en FBX, gobernados por `getModelRegistry()` y `convert-models.mjs` (con conversión selectiva `--only <key>`).
   - Rotación y órbita completas con mouse (OrbitControls con límites de inclinación para no cruzar el suelo).
-  - Control de visión por computadora con UNA SOLA MANO (`numHands: 1`, muestreo cada `25 ms` / 40 Hz) mediante MediaPipe Hand Landmarker y filtro adaptativo One Euro:
-    - **Rotación:** Mano abierta + mover desplaza la vista orbital (sensibilidad `7,8`).
-    - **Desplazamiento (Pan):** Puño cerrado + mover desplaza cámara y objetivo (sensibilidad `2,7`) dentro de una caja límite (`1,5×` el tamaño del modelo).
-    - **Zoom hacia el punto del pellizco:** Pellizco índice–pulgar acumulativo tipo embrague/trinquete (sensibilidad `3,3`; juntar aleja, separar acerca) dirigido al ancla 3D proyectada por `Raycaster` al iniciar el pellizco (con plano perpendicular de respaldo), límites de `0,35×` y `4×` el radio del modelo y frenado suave.
-    - **Retorno sin saltos tras perder la mano:** Reinicio de referencias y filtros al perder la mano, periodo de gracia de `300 ms`, descarte de `2 frames` iniciales al reentrar y atenuación progresiva cerca de los bordes del cuadro.
-    - **Autorrotación:** Giro automático suave tras 5 s de inactividad sin mano.
-    - **Modo carrusel:** Deslizamiento rápido (swipe `left` / `right`) navega tarjetas; pellizco breve (`pinch-tap`) abre la tarjeta activa.
+  - Control de visión por computadora a una y dos manos (`numHands: 2`, muestreo cada `25 ms` / 40 Hz) mediante MediaPipe Hand Landmarker y filtro adaptativo One Euro:
+    - **Rotación (1 mano):** 1 mano + mover desplaza la vista orbital (sensibilidad `7,8`).
+    - **Zoom hacia el punto medio (2 manos):** 2 manos separándose o juntándose acercan o alejan la vista (sensibilidad `1,05`, normalizado por tamaño de palma) hacia el ancla 3D proyectada por `Raycaster` en el punto medio al iniciar el gesto (con plano perpendicular de respaldo y protección `try/catch` sin modelo), límites de `0,35×` y `4×` el radio del modelo y frenado suave.
+    - **Desplazamiento / Pan (2 manos):** 2 manos moviéndose juntas desplazan cámara y objetivo (sensibilidad `2,7`) dentro de una caja límite (`1,5×` el tamaño del modelo), con bloqueo por gesto dominante e histéresis para evitar mezclar zoom y desplazamiento.
+    - **Confirmación y retorno sin saltos:** Confirmación de `3 frames` para la segunda mano, reinicio limpio de referencias en transiciones `1 ↔ 2` manos y al perder las manos, periodo de gracia de `300 ms`, descarte de `2 frames` iniciales al reentrar y atenuación progresiva cerca de los bordes del cuadro.
+    - **Autorrotación:** Giro automático suave tras 5 s de inactividad sin manos.
+    - **Modo carrusel (1 mano):** Deslizamiento rápido (swipe `left` / `right`) navega tarjetas; pellizco breve (`pinch-tap`) abre la tarjeta activa.
   - Estética visual sobria exclusivamente en familia azul `#156082` (`#06141c`, `#0a1f2b`, `#0f2c3d`, `#5ea3c7`; texto `#e6f0f5` / `#9fb8c6`) y acento naranja `#e5871b` (con icono `⚠` para advertencias y errores), fondo ASCII 2D ondulante sutil (`ascii-fx.js`) detrás del canvas WebGL y pantalla de carga con el logo oficial decodificado en arte ASCII con barra de terminal.
-  - Menú desplegable único accesible ("Menú ▾") poblado dinámicamente desde `modelos.json` (con scroll automático si hay `>6` modelos y alerta `⚠` con vuelta al modelo anterior si falla una carga), e icono flotante "Centrar vista" dentro del visor 3D.
+  - Menú desplegable único accesible ("Menú ▾") con botones base en `#model-menu-list` poblado dinámicamente desde `modelos.json` (con scroll automático si hay `>6` modelos y alerta `⚠` con vuelta al modelo anterior si falla una carga), e icono flotante "Centrar vista" dentro del visor 3D.
   - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: diferenciación visual entre PDF (azul claro e icono de documento) e imagen (naranja e icono de imagen), navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
-  - Botón de cámara flotante junto a la webcam que alterna "Activar cámara" ↔ "Apagar cámara", inicia apagado y se recupera con gracia ante errores o ausencia de cámara (`NotReadableError` / `NotFoundError`).
-  - Overlay de landmarks de 21 puntos, esqueleto óseo en azul claro y línea de pellizco en naranja (`#e5871b`) en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
-  - Guía visual interactiva de reglas de gestos adaptativa según el modo ("MODO 3D" vs "MODO CARRUSEL") con resaltado dinámico de la regla activa.
+  - Botón de cámara flotante junto a la webcam que alterna "Activar cámara" ↔ "Apagar cámara", inicia apagado, resuelve activos locales de MediaPipe con URLs absolutas sin doble barra, preserva timestamps monótonos entre ciclos `stop()`/`start()`, aplica respaldo `{ video: true }` ante `OverconstrainedError` y se recupera con gracia ante errores o ausencia de cámara (`NotReadableError` / `NotFoundError`).
+  - Overlay de landmarks de 21 puntos para 1 o 2 manos en azul claro, línea conectora en naranja (`#e5871b`) entre centros de palma durante el zoom a dos manos (y línea de pellizco únicamente en modo carrusel) en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
+  - Guía visual interactiva de reglas de gestos adaptativa según el modo ("MODO 3D" con reglas de 1 y 2 manos vs "MODO CARRUSEL") con resaltado dinámico de la regla activa.
   - Navegación bidireccional limpia: "Volver al modelo" y los botones dinámicos de modelos siempre regresan al visor 3D, redimensionan el canvas y reanudan el render sin destruir el contexto WebGL.
-  - Secciones de Documentos y Planos leídas dinámicamente desde `documentos.json` y `planos.json`:
+  - Secciones de Documentos y Planos leídas dinámicamente desde `documentos.json` y `planos.json` mediante rutas canónicas (`resolvePublicAssetUrl` / `resolveContentFileUrl` compatibles con `BASE_URL`, Vite y `serve.mjs`):
     - PDFs con visor embebido interactivo, botón "Abrir en pestaña nueva" y "Volver al carrusel".
     - Diálogo modal ampliado para imágenes de planos.
-    - Manejo seguro de espacios y caracteres acentuados con `encodeURIComponent`.
+    - Manejo seguro de espacios, comas y caracteres acentuados.
   - Generador de paquete portable (`npm run build:portable`) 100% offline que copia `modelos.json` y los GLB activos (omitiendo `.fbx` redundantes), con servidor HTTP nativo (`serve.mjs`), soporte de variable `PORT`, Range requests (HTTP 206), CORS y lanzador Windows (`iniciar.bat`).
   - Sincronización automática de contenidos (`npm run sync-content`) que detecta y excluye de Git archivos >50 MB, asegurando su inclusión en el paquete portable y omitiendo el logo de `documentos.json`.
 - **Qué está pendiente:**
@@ -43,12 +43,13 @@
   - `app/src/model-selector.js` (selector dinámico y normalización de modelos)
   - `app/tools/build-portable.mjs`, `portable/**` (generación y servidor del paquete portable incluyendo `modelos.json`)
   - `app/tools/check-offline.mjs` (verificación de ausencia de CDN)
+  - `app/tests/smoke-assets.test.mjs` (prueba de humo de descriptores JSON, rutas URI y activos locales)
   - Tarea C4.4 reasignada a AG-02.
 - **AG-01 (Ingeniero 3D, visión y assets):**
-  - `app/src/model-loader.js` (registro `getModelRegistry()`, cargador con fallback GLB Meshopt -> FBX)
-  - `app/src/hand-controls.js` (controlador MediaPipe a 25 ms, zoom por Raycaster hacia punto del pellizco, ciclo start/stop)
-  - `app/src/gesture-state.js` (máquina de estados de gestos, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
-  - `app/src/hand-overlay.js` (renderizado 2D de landmarks y conexiones)
+  - `app/src/model-loader.js` (registro `getModelRegistry()`, rutas `resolvePublicAssetUrl` / `resolveContentFileUrl`, cargador con fallback GLB Meshopt -> FBX)
+  - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, zoom por Raycaster hacia el punto medio entre manos, ciclo start/stop resiliente)
+  - `app/src/gesture-state.js` (máquina de estados de gestos a 1 y 2 manos, bloqueo dominante zoom/pan con histéresis, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
+  - `app/src/hand-overlay.js` (renderizado 2D de 1 o 2 manos y línea naranja entre palmas en zoom)
   - `app/tools/setup-assets.mjs` (descarga de modelos/WASM de MediaPipe)
   - `app/tools/convert-models.mjs` (pipeline FBX -> GLB Meshopt basado en `modelos.json`, soporte `--only <key>`)
   - `app/tools/verify-originals.mjs` (hashes SHA-256 de FBX originales)
@@ -87,9 +88,10 @@ node tools/convert-models.mjs --only <key> # Convierte/actualiza únicamente el 
 npm run build            # Compilación de producción con Vite hacia app/dist/
 npm run build:portable   # Ejecuta sync-content, build y genera el paquete portable/
 node tools/check-offline.mjs      # Verifica 0 dependencias externas o CDNs en dist/
-node tests/gesture-state.test.mjs # Pruebas unitarias de gestos, zoom anclado y reentrada
-node tests/hand-overlay.test.mjs  # Pruebas unitarias del overlay de landmarks
+node tests/gesture-state.test.mjs # Pruebas unitarias de gestos (1 y 2 manos), zoom anclado y reentrada
+node tests/hand-overlay.test.mjs  # Pruebas unitarias del overlay de landmarks (1 y 2 manos)
 node tests/model-registry.test.mjs # Pruebas unitarias de modelos.json y convert-models
+node tests/smoke-assets.test.mjs  # Prueba de humo de JSONs, rutas URI y activos locales
 ```
 
 ### Agregar o sustituir un modelo
@@ -112,12 +114,11 @@ node tests/model-registry.test.mjs # Pruebas unitarias de modelos.json y convert
 
 Desarrollar una aplicación web local, ligera y funcional para presentar el Centro Comunitario San Luis.
 
-La primera versión permite:
+La aplicación permite:
 - Cargar y visualizar el complejo completo como maqueta general y el edificio de educación en detalle.
-- Rotación por mouse y por gestos de una mano (MediaPipe).
-- Desplazamiento (pan) por puño cerrado con una mano.
-- Zoom por pellizco con una mano.
-- Rotación automática cuando no se detecte la mano tras 5 segundos.
+- Rotación por mouse y por gestos con una mano (MediaPipe).
+- Zoom al separar o juntar dos manos hacia el punto medio y desplazamiento (pan) con dos manos moviéndose juntas.
+- Rotación automática cuando no se detecten manos tras 5 segundos.
 - Navegación hacia planos y documentos arquitectónicos.
 - Funcionamiento 100% sin conexión a internet y paquete portable para Windows.
 
