@@ -119,3 +119,15 @@
   - Se actualizó `build-portable.mjs` para ejecutar `sync-content.mjs` en el paso preliminar, garantizando que los archivos pesados (>50 MB) omitidos de Git sí se transfieran a la carpeta portable final.
 
 
+## 2026-11-30 — Fase 9: Desplazamiento con Puño, Zoom Acumulativo y Paleta Estricta Azul/Naranja (AG-01 / AG-02)
+
+- **D-031 (T-15, AG-01):** Evolución del control gestual con una mano en `gesture-state.js` y `hand-controls.js`:
+  - Mano abierta = rotación orbital (`"rotating"`).
+  - Puño cerrado = desplazamiento en plano de cámara (`"panning"`) restringido a una caja envolvente de `1,5×` el tamaño del modelo.
+  - Pellizco índice–pulgar = zoom acumulativo tipo embrague/trinquete (`"zooming"`) con ventana inicial de estabilización (~120 ms), límites estrictos `0,35×` a `4×` el radio envolvente del modelo y frenado cuadrático suave en el 15% extremo del rango.
+  - Overlay 2D (`hand-overlay.js`) migrado a azul claro derivado de `#156082` y naranja `#e5871b`.
+- **D-032 (T-16 y T-17, AG-02):** Unificación cromática estricta en azul `#156082` y naranja `#e5871b`:
+  - Superficies derivadas del azul `#156082`: `#06141c` (fondo), `#0a1f2b` (cabecera), `#0f2c3d` (tarjetas/paneles), `#5ea3c7` / `#72bde4` (estados informativos e insignias PDF); texto `#e6f0f5` / `#9fb8c6`.
+  - Se eliminaron todos los colores fuera de la paleta: amarillo `#eab308`, celeste `#38bdf8`, morado `#a855f7`, rojo `#f87171` / `#fecaca` y grises slate `#1e293b` / `#0f172a` / `0x93c5fd`.
+  - Las advertencias y errores usan exclusivamente naranja `#e5871b` junto al icono `⚠` para distinguirse sin introducir rojo.
+  - En el carrusel (`carousel.js`), los archivos PDF e imágenes se diferencian mediante insignia azul claro con icono de documento (`PDF`) frente a insignia naranja con icono de imagen (`IMAGEN`).

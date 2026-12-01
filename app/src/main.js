@@ -38,12 +38,12 @@ function createFpsWidget() {
     fpsWidget.style.right = "10px";
     fpsWidget.style.zIndex = "9999";
     fpsWidget.style.padding = "4px 8px";
-    fpsWidget.style.background = "rgba(0, 0, 0, 0.75)";
-    fpsWidget.style.color = "#39ff88";
+    fpsWidget.style.background = "rgba(6, 20, 28, 0.88)";
+    fpsWidget.style.color = "#e5871b";
     fpsWidget.style.fontFamily = '"Cascadia Mono", Consolas, monospace';
     fpsWidget.style.fontSize = "12px";
     fpsWidget.style.borderRadius = "4px";
-    fpsWidget.style.border = "1px solid rgba(57, 255, 136, 0.3)";
+    fpsWidget.style.border = "1px solid rgba(229, 135, 27, 0.4)";
     fpsWidget.style.pointerEvents = "none";
     fpsWidget.textContent = "FPS: --";
     document.body.appendChild(fpsWidget);
@@ -70,7 +70,7 @@ function setupLights(targetScene) {
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
     targetScene.add(ambientLight);
 
-    const hemisphereLight = new THREE.HemisphereLight(0xf5f9ff, 0x1f382f, 0.65);
+    const hemisphereLight = new THREE.HemisphereLight(0xf5f9ff, 0x0f2c3d, 0.65);
     hemisphereLight.position.set(0, 30, 0);
     targetScene.add(hemisphereLight);
 
@@ -78,7 +78,7 @@ function setupLights(targetScene) {
     sunLight.position.set(18, 28, 16);
     targetScene.add(sunLight);
 
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
+    const fillLight = new THREE.DirectionalLight(0x5ea3c7, 0.55);
     fillLight.position.set(-16, 12, -14);
     targetScene.add(fillLight);
 }
@@ -216,7 +216,7 @@ async function toggleCamera() {
                 ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
             }
         } catch (error) {
-            console.error("Error al iniciar cámara:", error);
+            console.warn("Aviso al iniciar cámara:", error);
             ui?.setCameraActive?.(false);
             ui?.showError?.(`Error de cámara: ${error?.message || error}`);
         } finally {
@@ -269,6 +269,14 @@ function handleSectionChange(section) {
     }
 }
 
+function resetCameraView() {
+    if (activeModel && cameraControls) {
+        cameraControls.fitToObject(activeModel, { animate: true });
+    } else {
+        cameraControls?.reset?.({ animate: true });
+    }
+}
+
 async function initUIIntegration() {
     let uiModule = null;
     try {
@@ -282,7 +290,7 @@ async function initUIIntegration() {
             ui = uiModule.initUI({
                 onSelectModel: (key) => switchModel(key),
                 onStartCamera: () => toggleCamera(),
-                onResetCamera: () => cameraControls?.reset?.(),
+                onResetCamera: () => resetCameraView(),
                 onReturnToModel: () => handleReturnToModel(),
                 onSectionChange: (section) => handleSectionChange(section)
             });
@@ -308,7 +316,7 @@ async function initUIIntegration() {
     const startCamBtn = document.getElementById("start-camera");
 
     if (resetBtn) {
-        resetBtn.addEventListener("click", () => cameraControls?.reset?.());
+        resetBtn.addEventListener("click", () => resetCameraView());
     }
 
     if (startCamBtn) {
@@ -350,9 +358,10 @@ async function initUIIntegration() {
             }
         },
         showError(msg) {
+            const text = msg && String(msg).startsWith("⚠") ? msg : `⚠ ${msg || "Cámara no disponible"}`;
             if (cameraError) {
                 cameraError.hidden = false;
-                cameraError.textContent = msg;
+                cameraError.textContent = text;
             }
             if (startCamBtn) {
                 startCamBtn.textContent = "Activar cámara";

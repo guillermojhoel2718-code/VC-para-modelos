@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#060d0a">
+  <meta name="theme-color" content="#06141c">
   <title>Centro Comunitario San Luis</title>
   <link rel="stylesheet" href="./src/styles.css">
 </head>
@@ -77,7 +77,7 @@
     <div class="loading-panel-inner">
       <pre id="loading-ascii-logo" class="loading-ascii-logo" aria-hidden="true"></pre>
       <span id="loading-label" class="loading-label">CARGANDO MODELO</span>
-      <div id="loading-ascii-bar" class="loading-ascii-bar" aria-hidden="true">[░░░░░░░░░░░░░░░░░░░░] 0%</div>
+      <div id="loading-ascii-bar" class="loading-ascii-bar" aria-hidden="true">[░░░░░░░░░░░░░░░░░░░░] <span class="loading-bar-percent">  0%</span></div>
       <progress id="loading-progress" class="sr-only" max="1" value="0"></progress>
     </div>
   </div>
@@ -100,15 +100,19 @@
       <div class="guide-group" data-guide-group="model">
         <div class="gesture-rule" data-rule="rotating" data-alt-rule="one-hand">
           <span class="rule-icon" aria-hidden="true">🖐</span>
-          <span class="rule-text"><strong>Mano abierta + mover:</strong> rotar</span>
+          <span class="rule-text"><strong>Mano abierta + mover</strong> → rotar</span>
+        </div>
+        <div class="gesture-rule" data-rule="panning">
+          <span class="rule-icon" aria-hidden="true">✊</span>
+          <span class="rule-text"><strong>Puño cerrado + mover</strong> → desplazar</span>
         </div>
         <div class="gesture-rule" data-rule="zooming" data-alt-rule="two-hands">
           <span class="rule-icon" aria-hidden="true">🤏</span>
-          <span class="rule-text"><strong>Pellizco:</strong> juntar = alejar, separar = acercar</span>
+          <span class="rule-text"><strong>Pellizco:</strong> separar = acercar, juntar = alejar (repite para seguir)</span>
         </div>
         <div class="gesture-rule" data-rule="no-hand" data-alt-rule="idle">
           <span class="rule-icon" aria-hidden="true">🔄</span>
-          <span class="rule-text"><strong>Sin mano 5 s:</strong> giro automático</span>
+          <span class="rule-text"><strong>Sin mano 5 s</strong> → giro automático</span>
         </div>
       </div>
 
@@ -132,7 +136,7 @@
 
     <!-- Botón de cámara flotante junto a la webcam -->
     <button id="start-camera" type="button" class="button button-camera">Activar cámara</button>
-    <p id="camera-error" class="camera-error" role="alert" hidden>La cámara no está disponible. Puedes explorar el modelo con el mouse.</p>
+    <p id="camera-error" class="camera-error" role="alert" hidden>⚠ La cámara no está disponible. Puedes explorar el modelo con el mouse.</p>
   </aside>
 
   <!-- Modal para visualización ampliada de planos (imágenes) -->

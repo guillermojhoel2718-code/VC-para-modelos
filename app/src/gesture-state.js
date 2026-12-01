@@ -1,8 +1,14 @@
 /**
  * @file gesture-state.js
  * Máquina de estados de gestos para navegación 3D y control de carrusel con una sola mano.
- * Incluye histéresis entre rotación y zoom por pellizco, detección de swipe y pinch-tap,
- * temporizador de autorrotación y protección estricta contra NaN.
+ * Modos 3D:
+ * - Rotación orbital: mano abierta + mover.
+ * - Desplazamiento (pan): puño cerrado + mover.
+ * - Zoom: pellizco índice-pulgar con lógica de embrague/trinquete y escala exponencial.
+ * - Autorrotación: giro suave tras 5 s de inactividad sin mano.
+ * Modo Carrusel:
+ * - Deslizamiento rápido (swipe) y pellizco breve (pinch-tap).
+ * Histéresis robusta entre modos y protección estricta contra NaN.
  */
 
 export const GESTURE_SETTINGS = Object.freeze({
@@ -11,9 +17,15 @@ export const GESTURE_SETTINGS = Object.freeze({
     ROTATION_SMOOTHING: 12,
     PINCH_ENTER_THRESHOLD: 0.42,
     PINCH_EXIT_THRESHOLD: 0.62,
-    ZOOM_SENSITIVITY: 2.4,
-    ZOOM_DEAD_ZONE: 0.01,
+    FIST_ENTER_THRESHOLD: 0.55,
+    FIST_EXIT_THRESHOLD: 0.72,
+    PAN_DEAD_ZONE: 0.004,
+    PAN_SMOOTHING: 12,
+    PAN_SENSITIVITY: 1.8,
+    ZOOM_SENSITIVITY: 2.2,
+    ZOOM_DEAD_ZONE: 0.015,
     ZOOM_SMOOTHING: 10,
+    PINCH_IGNORING_DELAY: 0.12,
     AUTO_ROTATE_DELAY: 5,
     AUTO_ROTATE_SPEED: 0.6,
     AUTO_ROTATE_RAMP: 2.5,
@@ -72,7 +84,6 @@ export function pinchRatio(landmarks) {
     if (!Array.isArray(landmarks) || landmarks.length < 9) return 1.0;
     const size = palmSize(landmarks);
     if (!Number.isFinite(size) || size < 0.005) {
-        // Mano degenerada o sin escala válida: asumir mano abierta
         return 1.0;
     }
     const thumb = landmarks[4];
@@ -83,6 +94,37 @@ export function pinchRatio(landmarks) {
     const iy = Number.isFinite(index?.y) ? index.y : 0;
     const dist = Math.hypot(ix - tx, iy - ty);
     const ratio = dist / size;
+    return Number.isFinite(ratio) ? ratio : 1.0;
+}
+
+/**
+ * Calcula la relación de cierre del puño midiendo la distancia de las puntas
+ * de los dedos índice (8), medio (12), anular (16) y meñique (20) a la palma,
+ * normalizado por el tamaño de la palma (muñeca 0 a MCP medio 9).
+ * @param {Array<{x: number, y: number}>} landmarks
+ * @returns {number}
+ */
+export function fistRatio(landmarks) {
+    if (!Array.isArray(landmarks) || landmarks.length < 21) return 1.0;
+    const size = palmSize(landmarks);
+    if (!Number.isFinite(size) || size < 0.005) {
+        return 1.0;
+    }
+    const center = palmCenter(landmarks);
+    const tips = [8, 12, 16, 20];
+    let maxDist = 0;
+    let sumDist = 0;
+    for (const idx of tips) {
+        const pt = landmarks[idx];
+        const px = Number.isFinite(pt?.x) ? pt.x : center.x;
+        const py = Number.isFinite(pt?.y) ? pt.y : center.y;
+        const d = Math.hypot(px - center.x, py - center.y);
+        if (d > maxDist) maxDist = d;
+        sumDist += d;
+    }
+    const maxRatio = maxDist / size;
+    const avgRatio = (sumDist / tips.length) / size;
+    const ratio = 0.6 * maxRatio + 0.4 * avgRatio;
     return Number.isFinite(ratio) ? ratio : 1.0;
 }
 
@@ -142,14 +184,16 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     let autoRotateAmount = 1;
 
     let previousPalm = null;
-    let previousPinchRatio = null;
     let rotationX = 0;
     let rotationY = 0;
-    let zoomRatio = 1;
+    let panDeltaX = 0;
+    let panDeltaY = 0;
+    let zoomFactor = 1;
 
     let currentTime = 0;
     let isPinching = false;
     let pinchStartTime = 0;
+    let initialPinchRatio = 1.0;
     let swipeCooldownTimer = 0;
 
     function reset() {
@@ -157,12 +201,14 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         noHandSeconds = 0;
         autoRotateAmount = 0;
         previousPalm = null;
-        previousPinchRatio = null;
         rotationX = 0;
         rotationY = 0;
-        zoomRatio = 1;
+        panDeltaX = 0;
+        panDeltaY = 0;
+        zoomFactor = 1;
         isPinching = false;
         pinchStartTime = 0;
+        initialPinchRatio = 1.0;
         swipeCooldownTimer = 0;
     }
 
@@ -204,9 +250,10 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             const changed = stateMode !== "no-hand";
             stateMode = "no-hand";
             previousPalm = null;
-            previousPinchRatio = null;
             isPinching = false;
-            zoomRatio = 1;
+            zoomFactor = 1;
+            panDeltaX = 0;
+            panDeltaY = 0;
 
             if (controllerMode === "carousel") {
                 noHandSeconds = 0;
@@ -216,8 +263,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     changed,
                     rotationX: 0,
                     rotationY: 0,
+                    panDeltaX: 0,
+                    panDeltaY: 0,
+                    zoomFactor: 1,
                     zoomRatio: 1,
+                    zoomIgnored: false,
                     pinchRatio: 1.0,
+                    fistRatio: 1.0,
                     autoRotate: false,
                     autoRotateAmount: 0,
                     gestures
@@ -238,8 +290,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 changed,
                 rotationX: 0,
                 rotationY: 0,
+                panDeltaX: 0,
+                panDeltaY: 0,
+                zoomFactor: 1,
                 zoomRatio: 1,
+                zoomIgnored: false,
                 pinchRatio: 1.0,
+                fistRatio: 1.0,
                 autoRotate,
                 autoRotateAmount,
                 gestures
@@ -251,6 +308,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         autoRotateAmount = smoothValue(autoRotateAmount, 0, GESTURE_SETTINGS.AUTO_ROTATE_RAMP, dt);
 
         const currentPinch = pinchRatio(primaryHand);
+        const currentFist = fistRatio(primaryHand);
         const nextPalm = palmCenter(primaryHand);
 
         // 2. MODO CARRUSEL
@@ -259,7 +317,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             stateMode = "carousel";
 
             // A. Detección de Swipe (mano abierta con velocidad horizontal)
-            if (previousPalm && currentPinch > GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD && swipeCooldownTimer <= 0) {
+            if (previousPalm && currentPinch > GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD && currentFist > GESTURE_SETTINGS.FIST_ENTER_THRESHOLD && swipeCooldownTimer <= 0) {
                 const rawDx = nextPalm.x - previousPalm.x;
                 const screenDx = (mirrored ? -1 : 1) * rawDx;
                 const vx = dt > 0.0001 ? screenDx / dt : 0;
@@ -295,29 +353,46 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 changed,
                 rotationX: 0,
                 rotationY: 0,
+                panDeltaX: 0,
+                panDeltaY: 0,
+                zoomFactor: 1,
                 zoomRatio: 1,
+                zoomIgnored: false,
                 pinchRatio: currentPinch,
+                fistRatio: currentFist,
                 autoRotate: false,
                 autoRotateAmount: 0,
                 gestures
             };
         }
 
-        // 3. MODO MODELO (Rotación con mano abierta / Zoom con pellizco)
+        // 3. MODO MODELO: Máquina de estados con histéresis (Rotating, Panning, Zooming)
         let nextMode = stateMode;
+
         if (stateMode === "zooming") {
-            // Histéresis: solo sale de zoom si supera el umbral de salida
+            // Histéresis de zoom: solo sale de zoom si supera el umbral de salida
             if (currentPinch >= GESTURE_SETTINGS.PINCH_EXIT_THRESHOLD) {
-                nextMode = "rotating";
-                previousPalm = null;
-                previousPinchRatio = null;
+                if (currentFist <= GESTURE_SETTINGS.FIST_ENTER_THRESHOLD) {
+                    nextMode = "panning";
+                } else {
+                    nextMode = "rotating";
+                }
+            }
+        } else if (stateMode === "panning") {
+            // Histéresis de puño: solo sale de pan si supera el umbral de salida
+            if (currentFist >= GESTURE_SETTINGS.FIST_EXIT_THRESHOLD) {
+                if (currentPinch <= GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD) {
+                    nextMode = "zooming";
+                } else {
+                    nextMode = "rotating";
+                }
             }
         } else {
-            // Solo entra a zoom si la distancia es menor o igual al umbral de entrada
-            if (currentPinch <= GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD) {
+            // Estado rotating / inicial
+            if (currentFist <= GESTURE_SETTINGS.FIST_ENTER_THRESHOLD) {
+                nextMode = "panning";
+            } else if (currentPinch <= GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD) {
                 nextMode = "zooming";
-                previousPinchRatio = currentPinch;
-                previousPalm = null;
             } else {
                 nextMode = "rotating";
             }
@@ -326,8 +401,14 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         const changed = nextMode !== stateMode;
         stateMode = nextMode;
 
+        let zoomIgnored = false;
+
         if (stateMode === "rotating") {
-            zoomRatio = 1;
+            zoomFactor = 1;
+            panDeltaX = 0;
+            panDeltaY = 0;
+            isPinching = false;
+
             let dx = 0;
             let dy = 0;
 
@@ -337,30 +418,61 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             }
 
             previousPalm = nextPalm;
-            previousPinchRatio = null;
 
             rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY;
             rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY;
-        } else {
-            // Modo zooming: no rotar el modelo
+        } else if (stateMode === "panning") {
             rotationX = 0;
             rotationY = 0;
+            zoomFactor = 1;
+            isPinching = false;
+
+            let dx = 0;
+            let dy = 0;
+
+            if (!changed && previousPalm) {
+                dx = applyDeadZone(nextPalm.x - previousPalm.x, GESTURE_SETTINGS.PAN_DEAD_ZONE);
+                dy = applyDeadZone(nextPalm.y - previousPalm.y, GESTURE_SETTINGS.PAN_DEAD_ZONE);
+            }
+
+            previousPalm = nextPalm;
+
+            // Reflejo horizontal según webcam espejo
+            const screenDx = (mirrored ? -1 : 1) * dx;
+            const screenDy = dy;
+
+            panDeltaX = screenDx * GESTURE_SETTINGS.PAN_SENSITIVITY;
+            panDeltaY = screenDy * GESTURE_SETTINGS.PAN_SENSITIVITY;
+        } else {
+            // Modo zooming: no rotar ni desplazar
+            rotationX = 0;
+            rotationY = 0;
+            panDeltaX = 0;
+            panDeltaY = 0;
             previousPalm = null;
 
-            if (Number.isFinite(previousPinchRatio)) {
-                const deltaRatio = currentPinch - previousPinchRatio;
-                if (Math.abs(deltaRatio) >= GESTURE_SETTINGS.ZOOM_DEAD_ZONE) {
-                    // Juntar dedos (deltaRatio < 0) => zoomRatio > 1 => cámara se aleja (modelo más pequeño)
-                    // Separar dedos (deltaRatio > 0) => zoomRatio < 1 => cámara se acerca (modelo más grande)
-                    const rawRatio = 1 - deltaRatio * GESTURE_SETTINGS.ZOOM_SENSITIVITY;
-                    zoomRatio = Math.max(0.5, Math.min(2.0, rawRatio));
-                    previousPinchRatio = currentPinch;
-                } else {
-                    zoomRatio = 1;
-                }
+            if (changed || !isPinching) {
+                isPinching = true;
+                pinchStartTime = currentTime;
+                initialPinchRatio = currentPinch;
+            }
+
+            const elapsedPinch = currentTime - pinchStartTime;
+            if (elapsedPinch < GESTURE_SETTINGS.PINCH_IGNORING_DELAY) {
+                // Durante los primeros ~120 ms se ignora el cambio para evitar saltos y se sincroniza la referencia
+                initialPinchRatio = currentPinch;
+                zoomFactor = 1;
+                zoomIgnored = true;
             } else {
-                zoomRatio = 1;
-                previousPinchRatio = currentPinch;
+                const deltaPinch = currentPinch - initialPinchRatio;
+                const deadZone = GESTURE_SETTINGS.ZOOM_DEAD_ZONE;
+                let effectiveDelta = 0;
+                if (Math.abs(deltaPinch) > deadZone) {
+                    effectiveDelta = deltaPinch - Math.sign(deltaPinch) * deadZone;
+                }
+                // Separar dedos (effectiveDelta > 0) -> factor < 1 (acercar)
+                // Juntar dedos (effectiveDelta < 0) -> factor > 1 (alejar)
+                zoomFactor = Math.exp(-effectiveDelta * GESTURE_SETTINGS.ZOOM_SENSITIVITY);
             }
         }
 
@@ -369,8 +481,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             changed,
             rotationX,
             rotationY,
-            zoomRatio,
+            panDeltaX,
+            panDeltaY,
+            zoomFactor,
+            zoomRatio: zoomFactor,
+            zoomIgnored,
             pinchRatio: currentPinch,
+            fistRatio: currentFist,
             autoRotate: false,
             autoRotateAmount: 0,
             gestures

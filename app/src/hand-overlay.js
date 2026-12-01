@@ -2,7 +2,9 @@
  * @file hand-overlay.js
  * Visualización en canvas 2D de landmarks (21 puntos), conexiones óseas de la mano,
  * resaltado específico para pulgar e índice, línea conectora de pellizco con intensidad
- * dinámica (verde neón #39ff88) y etiqueta del gesto activo.
+ * dinámica y etiqueta del gesto activo.
+ * Paleta sobria basada en azul #156082 (esqueleto en azul claro legible) y naranja #e5871b (acento de pellizco/zoom).
+ * Cero tonos verdes.
  */
 
 export const HAND_CONNECTIONS = Object.freeze([
@@ -22,27 +24,28 @@ export const HAND_CONNECTIONS = Object.freeze([
 
 const HAND_THEMES = [
     {
-        // Mano principal: Cyan / Celeste vibrante
-        stroke: "rgba(56, 189, 248, 0.85)",
-        joint: "#38bdf8",
-        jointCore: "#f0f9ff",
-        badgeBg: "rgba(15, 23, 42, 0.90)",
-        badgeBorder: "#38bdf8",
-        badgeText: "#38bdf8"
+        // Mano principal: Azul claro legible derivado de #156082
+        stroke: "rgba(68, 169, 212, 0.85)",
+        joint: "#38a2cb",
+        jointCore: "#eaf6fc",
+        badgeBg: "rgba(10, 31, 43, 0.92)",
+        badgeBorder: "#44a9d4",
+        badgeText: "#44a9d4"
     },
     {
-        // Respaldo por si se visualiza otra mano
-        stroke: "rgba(251, 191, 36, 0.85)",
-        joint: "#fbbf24",
-        jointCore: "#fffbeb",
-        badgeBg: "rgba(15, 23, 42, 0.90)",
-        badgeBorder: "#fbbf24",
-        badgeText: "#fbbf24"
+        // Respaldo secundario
+        stroke: "rgba(56, 145, 182, 0.85)",
+        joint: "#2b7d9f",
+        jointCore: "#dcf0f9",
+        badgeBg: "rgba(10, 31, 43, 0.92)",
+        badgeBorder: "#38a2cb",
+        badgeText: "#38a2cb"
     }
 ];
 
 const GESTURE_LABELS = {
     rotating: "Rotar",
+    panning: "Desplazar",
     zooming: "Zoom",
     carousel: "Carrusel",
     "one-hand": "Rotar",
@@ -98,10 +101,11 @@ export function createHandOverlay(canvas, video) {
      * Dibuja landmarks, esqueleto, indicador de pellizco entre pulgar e índice y badge.
      * @param {Object} params
      * @param {Array<Array<{x: number, y: number, z?: number}>>} params.hands
-     * @param {string} params.mode - "no-hand" | "rotating" | "zooming" | "carousel" | "one-hand" | "two-hands"
+     * @param {string} params.mode - "no-hand" | "rotating" | "panning" | "zooming" | "carousel"
      * @param {number} [params.pinchRatio=1.0] - Distancia pulgar-índice normalizada
+     * @param {number} [params.fistRatio=1.0] - Relación de puño cerrado
      */
-    function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0 } = {}) {
+    function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0, fistRatio = 1.0 } = {}) {
         if (!ctx || !canvas) return;
         clear();
 
@@ -114,8 +118,7 @@ export function createHandOverlay(canvas, video) {
         const cssMirrored = isCanvasCssMirrored(canvas);
         const gestureText = GESTURE_LABELS[mode] || null;
 
-        // Calcular factor de intensidad del pellizco: 0 (abierto/tenue) a 1 (cerrado/neón brillante)
-        // Rango de transición: entre 0.62 (abierto) y 0.42 (cerrado)
+        // Factor de intensidad del pellizco: 0 (abierto/inactivo) a 1 (cerrado/naranja intenso)
         const safePinch = Number.isFinite(pinchRatio) ? pinchRatio : 1.0;
         const pinchFactor = Math.max(0, Math.min(1, (0.62 - safePinch) / (0.62 - 0.42)));
 
@@ -133,7 +136,7 @@ export function createHandOverlay(canvas, video) {
                 };
             });
 
-            // 1. Conexiones óseas base
+            // 1. Conexiones óseas base (azul claro legible #44a9d4)
             ctx.save();
             ctx.beginPath();
             ctx.lineWidth = 2.2;
@@ -152,29 +155,29 @@ export function createHandOverlay(canvas, video) {
             ctx.stroke();
             ctx.restore();
 
-            // 2. Línea de pellizco entre pulgar (4) e índice (8)
+            // 2. Línea conectora de pellizco entre pulgar (4) e índice (8) en naranja #e5871b
             const thumbTip = points[4];
             const indexTip = points[8];
-            if (thumbTip && indexTip) {
+            if (thumbTip && indexTip && pinchFactor > 0.05) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.moveTo(thumbTip.x, thumbTip.y);
                 ctx.lineTo(indexTip.x, indexTip.y);
 
-                const lineAlpha = (0.22 + 0.78 * pinchFactor).toFixed(2);
-                ctx.strokeStyle = `rgba(57, 255, 136, ${lineAlpha})`;
+                const lineAlpha = (0.25 + 0.75 * pinchFactor).toFixed(2);
+                ctx.strokeStyle = `rgba(229, 135, 27, ${lineAlpha})`;
                 ctx.lineWidth = 1.8 + 2.4 * pinchFactor;
                 ctx.lineCap = "round";
 
-                if (pinchFactor > 0.4) {
-                    ctx.shadowColor = "#39ff88";
+                if (pinchFactor > 0.35) {
+                    ctx.shadowColor = "#e5871b";
                     ctx.shadowBlur = 10 * pinchFactor;
                 }
                 ctx.stroke();
                 ctx.restore();
             }
 
-            // 3. Nodos / landmarks con resaltado especial en pulgar (1..4) e índice (5..8)
+            // 3. Nodos / landmarks con resaltado en pulgar e índice
             points.forEach((pt, idx) => {
                 const isThumbTip = idx === 4;
                 const isIndexTip = idx === 8;
@@ -184,35 +187,35 @@ export function createHandOverlay(canvas, video) {
                 ctx.save();
                 ctx.beginPath();
 
-                if (isThumbTip || isIndexTip) {
-                    // Puntas de pellizco: resaltadas con paleta verde neón #39ff88
+                if ((isThumbTip || isIndexTip) && pinchFactor > 0.1) {
+                    // Puntas con pellizco activo: acento naranja #e5871b
                     const tipRadius = 4.5 + 2.5 * pinchFactor;
                     ctx.arc(pt.x, pt.y, tipRadius, 0, Math.PI * 2);
                     const tipAlpha = (0.45 + 0.55 * pinchFactor).toFixed(2);
-                    ctx.fillStyle = `rgba(57, 255, 136, ${tipAlpha})`;
+                    ctx.fillStyle = `rgba(229, 135, 27, ${tipAlpha})`;
                     if (pinchFactor > 0.3) {
-                        ctx.shadowColor = "#39ff88";
+                        ctx.shadowColor = "#e5871b";
                         ctx.shadowBlur = 8 * pinchFactor;
                     }
                     ctx.fill();
 
-                    // Núcleo blanco
+                    // Núcleo claro
                     ctx.beginPath();
                     ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
-                    ctx.fillStyle = "#ffffff";
+                    ctx.fillStyle = "#fff6eb";
                     ctx.fill();
                 } else if (isThumbOrIndex) {
-                    // Falanges de dedos activos
+                    // Falanges de dedos principales en azul claro
                     ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
-                    ctx.fillStyle = "#38bdf8";
+                    ctx.fillStyle = "#38a2cb";
                     ctx.fill();
 
                     ctx.beginPath();
                     ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2);
-                    ctx.fillStyle = "#f0f9ff";
+                    ctx.fillStyle = "#eaf6fc";
                     ctx.fill();
                 } else {
-                    // Demás puntos
+                    // Demás puntos de la mano
                     const radius = isJointRoot ? 3.5 : 2.5;
                     ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
                     ctx.fillStyle = theme.joint;
@@ -239,7 +242,6 @@ export function createHandOverlay(canvas, video) {
                 ctx.textBaseline = "middle";
 
                 const paddingX = 10;
-                const paddingY = 4;
                 const textMetrics = ctx.measureText(gestureText);
                 const badgeWidth = textMetrics.width + paddingX * 2;
                 const badgeHeight = 22;
@@ -256,15 +258,24 @@ export function createHandOverlay(canvas, video) {
                 const r = badgeHeight / 2;
                 ctx.roundRect(rx, ry, badgeWidth, badgeHeight, r);
 
-                // Si está en zoom/pellizco activo, usar borde verde neón en el badge
                 if (mode === "zooming" || pinchFactor > 0.6) {
-                    ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+                    // Badge en modo Zoom: acento naranja #e5871b
+                    ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
                     ctx.fill();
                     ctx.lineWidth = 1.8;
-                    ctx.strokeStyle = "#39ff88";
+                    ctx.strokeStyle = "#e5871b";
                     ctx.stroke();
-                    ctx.fillStyle = "#39ff88";
+                    ctx.fillStyle = "#e5871b";
+                } else if (mode === "panning") {
+                    // Badge en modo Desplazar: azul claro nítido
+                    ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
+                    ctx.fill();
+                    ctx.lineWidth = 1.8;
+                    ctx.strokeStyle = "#44a9d4";
+                    ctx.stroke();
+                    ctx.fillStyle = "#44a9d4";
                 } else {
+                    // Modo rotar o carrusel
                     ctx.fillStyle = theme.badgeBg;
                     ctx.fill();
                     ctx.lineWidth = 1.5;

@@ -443,6 +443,37 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
   - Generación y comprobación funcional del paquete portable (`npm run build:portable`) y apertura de documentos PDF bajo solicitudes Range (HTTP 206).
   - Actualización exhaustiva de `AGENTS.md`, `CLAUDE.md` y `harness.md` con mapa de propiedad y contratos de API vigentes al 2026-11-30.
 
+## Fase 9 — Paleta azul/naranja, desplazamiento con puño y zoom acumulativo (2026-11-30)
+
+### Tarea T-15 — Desplazamiento con puño cerrado, zoom acumulativo con límites y overlay azul/naranja
+**Responsable:** `AG-01`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Gestos 3D completos con una sola mano en `gesture-state.js` y `hand-controls.js`:
+    - Mano abierta + mover = rotar (`"rotating"`).
+    - Puño cerrado + mover = desplazar (`"panning"`) con caja límite (`1,5×` el tamaño del modelo).
+    - Pellizco índice–pulgar = zoom acumulativo tipo embrague/trinquete (`"zooming"`) con límites estrictos entre `0,35×` y `4×` el radio envolvente del modelo y frenado cuadrático suave en el 15% extremo del recorrido.
+  - Incorporación del nuevo estado `"panning"` en el contrato de `onStatus`.
+  - Migración cromática de `hand-overlay.js` a esqueleto en azul claro derivado de `#156082` y línea/nodos de pellizco en naranja `#e5871b` (cero tonos verdes).
+  - Ampliación de pruebas unitarias en `tests/gesture-state.test.mjs` y `tests/hand-overlay.test.mjs`.
+
+### Tarea T-16 — Paleta base azul `#156082` / naranja `#e5871b` y guía con regla del puño
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Migración de la interfaz desde la estética verde neón hacia la paleta institucional azul `#156082` (derivados `#06141c`, `#0a1f2b`, `#0f2c3d`; texto `#e6f0f5` / `#9fb8c6`) y acento naranja `#e5871b`.
+  - Actualización del fondo ASCII (`ascii-fx.js`), luces de escena y FPS debug (`main.js`), barra de estado (`ui.js`) y guía interactiva de gestos (`index.html`) añadiendo la regla `✊ Puño cerrado + mover → desplazar` (`data-rule="panning"`).
+
+### Tarea T-17 — Unificación estricta solo azul/naranja, verificación integrada y cierre documental
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Eliminación total de colores ajenos a la familia azul `#156082` y naranja `#e5871b` en `styles.css`, `ui.js`, `carousel.js`, `index.html`, `main.js` y `hand-overlay.js` (sustitución de amarillo `#eab308`, celeste `#38bdf8`, morado `#a855f7`, rojo `#f87171` / `#fecaca` y grises slate `#1e293b` / `#0f172a`).
+  - Estados informativos unificados en tonos de azul (`#5ea3c7` / `#156082`) y advertencias/errores en naranja `#e5871b` acompañados del icono `⚠`.
+  - Diferenciación en carrusel entre tarjetas `PDF` (insignia azul claro + icono de documento) e `IMAGEN` (insignia naranja + icono de imagen).
+  - Validación integral: suites unitarias `gesture-state.test.mjs` y `hand-overlay.test.mjs`, compilación de producción, `check-offline.mjs`, pruebas en navegador en vivo (carga Complejo/Educación, "Centrar vista" tras pan, carrusel PDF + imagen, resaltado de `"panning"`/`"zooming"`/`"rotating"`, recuperación ante `NotReadableError`, 0 colores prohibidos en `getComputedStyle`), `build:portable` y prueba HTTP 206 del paquete portable.
+  - Actualización de `CLAUDE.md`, `AGENTS.md`, `harness.md`, `docs/decisiones.md` y `docs/pruebas.md` al 2026-11-30.
+
 ## Estado de tareas
 
 | Tarea | Descripción | Responsable | Estado |
@@ -468,6 +499,9 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
 | `Fase 8 (T-12)` | Gestos con 1 mano (pellizco = zoom), eventos carrusel (swipe, pinch-tap) y sync logo | `AG-01` | Completada |
 | `Fase 8 (T-13)` | Interfaz verde oscura ASCII, menú desplegable, carrusel 3D cilíndrico y logo oficial | `AG-02` | Completada |
 | `Fase 8 (T-14)` | Verificación integrada, pruebas en navegador, build portable y docs | `AG-02` | Completada |
+| `Fase 9 (T-15)` | Desplazamiento con puño (`panning`), zoom acumulativo con límites y overlay azul/naranja | `AG-01` | Completada |
+| `Fase 9 (T-16)` | Paleta azul `#156082` y naranja `#e5871b`, guía de gestos con regla del puño | `AG-02` | Completada |
+| `Fase 9 (T-17)` | Unificación estricta solo azul/naranja, verificación integrada, portable y docs | `AG-02` | Completada |
 | `I5.1` | Prueba integral con webcam física en entorno real | `CL-01` / Usuario | Pendiente (hardware usuario) |
 | `I5.2` | Grabación de video demostrativo de respaldo | `CL-01` / Usuario | Pendiente (a cargo de usuario) |
 

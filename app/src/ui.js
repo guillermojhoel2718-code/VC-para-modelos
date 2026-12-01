@@ -13,9 +13,15 @@ const HAND_MESSAGES = {
   "two-hands": "2 manos · zoom",
   rotating: "Mano detectada · rotando",
   zooming: "Pellizco detectado · zoom",
+  panning: "Puño detectado · desplazando",
   carousel: "Control gestual en carrusel activo",
-  error: "Cámara no disponible · usa el mouse"
+  error: "⚠ Cámara no disponible · usa el mouse"
 };
+
+function formatWarningText(message, fallback) {
+  const base = (message && String(message).trim()) || fallback;
+  return base.startsWith("⚠") ? base : `⚠ ${base}`;
+}
 
 const BASE_URL = import.meta.env.BASE_URL || "./";
 
@@ -179,7 +185,7 @@ export function initUI({
       for (const button of modelButtons) button.disabled = true;
 
       const asciiBarText = formatAsciiProgressBar(progress);
-      if (loadingAsciiBar) loadingAsciiBar.textContent = asciiBarText;
+      if (loadingAsciiBar) loadingAsciiBar.innerHTML = asciiBarText;
       if (loadingLabel) {
         if (Number.isFinite(progress)) {
           loadingLabel.textContent = `CARGANDO MODELO 3D [${Math.round(progress * 100)}%]`;
@@ -208,11 +214,15 @@ export function initUI({
   }
 
   function setHandStatus({ state = "idle", message } = {}) {
+    const resolvedState = HAND_MESSAGES[state] ? state : (state || "error");
     if (status) {
-      status.dataset.state = HAND_MESSAGES[state] ? state : (state || "error");
+      status.dataset.state = resolvedState;
       const statusText = status.querySelector(".status-text");
       if (statusText) {
-        statusText.textContent = message || HAND_MESSAGES[state] || HAND_MESSAGES.error;
+        const rawText = message || HAND_MESSAGES[state] || HAND_MESSAGES.error;
+        statusText.textContent = resolvedState === "error"
+          ? formatWarningText(rawText, HAND_MESSAGES.error)
+          : rawText;
       }
     }
 
@@ -262,11 +272,15 @@ export function initUI({
   }
 
   function showError(message) {
+    const formatted = formatWarningText(
+      message,
+      "La cámara no está disponible. Puedes explorar el modelo con el mouse."
+    );
     if (cameraError) {
       cameraError.hidden = false;
-      cameraError.textContent = message || "La cámara no está disponible. Puedes explorar el modelo con el mouse.";
+      cameraError.textContent = formatted;
     }
-    setHandStatus({ state: "error", message: cameraError?.textContent });
+    setHandStatus({ state: "error", message: formatted });
     setCameraActive(false);
   }
 
@@ -427,7 +441,7 @@ export function initUI({
 
     if (sizeStr) {
       const sizeBadge = document.createElement("span");
-      sizeBadge.className = "card-badge-neon";
+      sizeBadge.className = "card-badge badge-pdf";
       sizeBadge.textContent = sizeStr;
       rightGroup.appendChild(sizeBadge);
     }

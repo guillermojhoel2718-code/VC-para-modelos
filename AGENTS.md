@@ -6,14 +6,15 @@
   - Visualización 3D interactiva de "Complejo" y "Edificio de Educación" mediante Three.js y modelos GLB (Meshopt).
   - Control gestual con UNA sola mano (`numHands: 1`) vía MediaPipe Hand Landmarker:
     - **Rotación 3D:** Mano abierta + mover rota el modelo.
-    - **Zoom 3D:** Pellizco índice–pulgar (juntar aleja, separar acerca).
+    - **Desplazamiento 3D (Pan):** Puño cerrado + mover desplaza la vista dentro de una caja límite (`1,5×` el tamaño del modelo).
+    - **Zoom 3D:** Pellizco índice–pulgar acumulativo tipo embrague/trinquete (juntar aleja, separar acerca) con límites de `0,35×` y `4×` el radio del modelo y frenado suave.
     - **Autorrotación:** Tras 5 s sin mano detectada.
     - **Modo carrusel:** Deslizamiento rápido (swipe) cambia tarjeta; pellizco breve (pinch-tap) abre el elemento activo.
-  - Estética visual verde oscura sobria con acentos neón (#39ff88), fondo ASCII 2D ondulante sutil (`ascii-fx.js`), pantalla de carga con el logo oficial (`app/public/brand/logo-chichimecas.png`) decodificado en arte ASCII y barra de terminal.
+  - Estética visual sobria exclusivamente en familia azul `#156082` (`#06141c`, `#0a1f2b`, `#0f2c3d`, `#5ea3c7`; texto `#e6f0f5` / `#9fb8c6`) y acento naranja `#e5871b` (con icono `⚠` en advertencias y errores), fondo ASCII 2D ondulante sutil (`ascii-fx.js`), pantalla de carga con el logo oficial (`app/public/brand/logo-chichimecas.png`) decodificado en arte ASCII y barra de terminal.
   - Menú desplegable único accesible ("Menú ▾") para modelos y documentación, e icono flotante "Centrar vista" dentro del visor 3D.
-  - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
+  - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: diferenciación de tipos de archivo (PDF en azul claro e imagen en naranja con etiquetas e iconos), navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
   - Botón de alternancia de cámara flotante junto a la webcam ("Activar cámara" ↔ "Apagar cámara") que inicia apagado y se recupera con gracia ante errores (`NotReadableError`).
-  - Overlay de landmarks de 21 puntos, esqueleto óseo y línea de pellizco en canvas 2D sobre la webcam.
+  - Overlay de landmarks de 21 puntos, esqueleto óseo en azul claro y línea de pellizco en naranja (`#e5871b`) en canvas 2D sobre la webcam.
   - Guía visual interactiva de reglas de gestos adaptativa según el modo ("MODO 3D" vs "MODO CARRUSEL") con regla activa resaltada.
   - Navegación bidireccional estable: "Volver al modelo" y botones de modelos siempre regresan al visor 3D, ejecutan resize y reanudan render sin destruir el canvas WebGL.
   - Secciones de Documentos y Planos: visor de PDF embebido con opciones "Abrir en pestaña nueva" y "Volver al carrusel", soporte de nombres con espacios y tildes mediante `encodeURIComponent`.
@@ -52,7 +53,7 @@
 
 - `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })`:
   - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), dispose() }`.
-  - `onStatus`: callback con `{ state, message }` donde state puede ser `"idle" | "loading" | "no-hand" | "rotating" | "zooming" | "carousel" | "error"`.
+  - `onStatus`: callback con `{ state, message }` donde state puede ser `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"`.
   - `onGesture`: callback que emite eventos de carrusel: `{ type: "swipe", direction: "left" | "right" }` y `{ type: "pinch-tap" }`.
   - `setMode(mode)`: fija `"model"` o `"carousel"`. En modo carrusel se inhibe el movimiento orbital de cámara y modelo.
 - `initUI({ onSelectModel, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:

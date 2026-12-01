@@ -62,8 +62,8 @@ export function createAsciiBackground(container) {
     const cols = Math.ceil(width / CHAR_W);
     const rows = Math.ceil(height / CHAR_H);
 
-    // Color verde neón sutil con baja opacidad
-    ctx.fillStyle = "rgba(57, 255, 136, 0.12)";
+    // Color azul principal sutil
+    ctx.fillStyle = "rgba(21, 96, 130, 0.32)";
 
     for (let r = 0; r < rows; r++) {
       const y = r * CHAR_H;
@@ -234,7 +234,7 @@ export function formatAsciiProgressBar(progress, totalBlocks = 20) {
     for (let i = 0; i < totalBlocks; i++) {
       bar += Math.abs(i - tick) <= 2 ? "█" : "░";
     }
-    return `[${bar}] CARGANDO`;
+    return `[${bar}] <span class="loading-bar-percent">CARGANDO</span>`;
   }
 
   const clamped = Math.max(0, Math.min(1, progress));
@@ -243,7 +243,7 @@ export function formatAsciiProgressBar(progress, totalBlocks = 20) {
   const empty = Math.max(0, totalBlocks - filled);
   const bar = "█".repeat(filled) + "░".repeat(empty);
 
-  return `[${bar}] ${String(percent).padStart(3, " ")}%`;
+  return `[${bar}] <span class="loading-bar-percent">${String(percent).padStart(3, " ")}%</span>`;
 }
 
 /**

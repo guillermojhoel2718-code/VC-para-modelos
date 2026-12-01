@@ -266,14 +266,16 @@ server.listen(PORT, HOST, () => {
     console.log("  Presiona Ctrl+C para detener el servidor.");
     console.log("==================================================");
 
-    const openCmd =
-        process.platform === "win32"
-            ? \`start "" "\${url}"\`
-            : process.platform === "darwin"
-            ? \`open "\${url}"\`
-            : \`xdg-open "\${url}"\`;
+    if (!process.env.NO_OPEN) {
+        const openCmd =
+            process.platform === "win32"
+                ? \`start "" "\${url}"\`
+                : process.platform === "darwin"
+                ? \`open "\${url}"\`
+                : \`xdg-open "\${url}"\`;
 
-    exec(openCmd, () => {});
+        exec(openCmd, () => {});
+    }
 });
 `;
 
@@ -340,14 +342,15 @@ INTERACCIÓN Y CONTROLES:
   * Clic izquierdo + arrastrar: Rotar la vista del modelo.
   * Rueda del ratón: Acercar o alejar (zoom).
   * Clic derecho + arrastrar: Desplazar la cámara (pan).
-- Gestos con la cámara (botón "Activar cámara"):
-  * Una mano: Mover la palma para rotar el modelo.
-  * Dos manos: Separar o juntar las manos para zoom.
-  * Sin manos (tras 5 s): Rotación automática suave continua.
-- Botones superiores:
-  * "Complejo": Carga la maqueta general del conjunto.
-  * "Edificio de Educación": Carga el modelo a detalle.
-  * "Centrar vista": Restaura la posición inicial de la cámara.
+- Gestos con una sola mano en cámara (botón "Activar cámara"):
+  * Mano abierta + mover: Rotar el modelo.
+  * Puño cerrado + mover: Desplazar la vista (pan).
+  * Pellizco índice-pulgar: Separar acerca, juntar aleja (repetible con límites suaves).
+  * Sin mano (tras 5 s): Rotación automática suave continua.
+  * En carrusel (Planos/Documentos): Deslizar cambia tarjeta; pellizco rápido abre.
+- Navegación:
+  * "Menú ▾": Alterna entre "Complejo", "Edificio de Educación", "Planos" y "Documentos".
+  * Icono "Centrar vista": Restaura la posición inicial de la cámara.
 
 FUNCIONAMIENTO OFFLINE:
 Esta aplicación es 100% autónoma. No requiere conexión a internet.

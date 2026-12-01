@@ -356,3 +356,25 @@
 
 
 
+---
+
+## 2026-11-30 — Fase 9: Unificación Azul/Naranja, Gestos 3D Completos y Verificación Integrada (AG-01 / AG-02)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Comando / Entorno | Resultado | Detalle / Evidencia |
+|---|---|---|---|
+| Test unitario de overlay | `node tests/hand-overlay.test.mjs` | OK | 21 conexiones, cero tonos verdes, paleta azul/naranja verificada |
+| Test unitario de gestos | `node tests/gesture-state.test.mjs` | OK | Pan con caja límite, zoom embrague/trinquete, límites `0,35×`–`4×` con frenado suave, autorrotación 5 s, carrusel y resiliencia NaN |
+| Auditoría grep de colores | `Select-String` en `app/src` e `app/index.html` | OK | 100% de valores hex/rgb/0x pertenecen a familia `#156082`, `#e5871b`, blanco/negro o grises azulados |
+| Integridad de FBX originales | `node tools/verify-originals.mjs` | OK | SHA-256 intactos en Complejo y Educación |
+| Compilación de producción | `npm run build` | OK | 27 módulos compilados por Vite v8.4.0 sin errores ni advertencias |
+| Verificación offline | `node tools/check-offline.mjs` | OK | 0 referencias a CDNs externos en `dist/` |
+| Navegador Dev: Modelos desde menú | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Carga Complejo -> Educación -> Complejo en formato GLB |
+| Navegador Dev: Centrar vista tras pan | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Simulación de pan en `controls.target` (`{25, 8.83, -18}`) restablecida a `{0, 0.83, 0}` (`distFromHome: 0`) |
+| Navegador Dev: Carrusel PDF + imagen | `preview_evaluate` (`Promise.race` <= 5 s) | OK | 10 planos reales + prueba mixta PDF (`#72bde4`) e IMAGEN (`#e5871b`), apertura de visor PDF e `#image-viewer` modal |
+| Navegador Dev: Guía de gestos | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `ui.setHandStatus` resalta dinámicamente `"panning"`, `"zooming"` y `"rotating"` |
+| Navegador Dev: Botón de cámara | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Inicio/apagado limpio y recuperación ante `NotReadableError` con alerta `⚠` en naranja y `controls.enabled: true` |
+| Navegador Dev: `getComputedStyle` | Escaneo de 90 elementos (3D/menú/guía) y 173 (carrusel) | OK | `forbiddenCount: 0` (cero verde, amarillo, morado o rojo) |
+| Navegador Dev y Portable: Consola | `preview_snapshot` | OK | 0 errores de consola; 60 FPS sostenidos (16.7 ms) |
+| Paquete portable | `npm run build:portable` + `serve.mjs` | OK | Complejo y Educación cargados, HTTP 206 Range en PDF verificado |

@@ -8,14 +8,15 @@
   - Rotación y órbita completas con mouse (OrbitControls con límites de inclinación para no cruzar el suelo).
   - Control de visión por computadora con UNA SOLA MANO (`numHands: 1`) mediante MediaPipe Hand Landmarker:
     - **Rotación:** Mano abierta + mover desplaza la vista orbital.
-    - **Zoom:** Pellizco índice–pulgar continuo (juntar aleja, separar acerca).
+    - **Desplazamiento (Pan):** Puño cerrado + mover desplaza cámara y objetivo dentro de una caja límite (`1,5×` el tamaño del modelo).
+    - **Zoom:** Pellizco índice–pulgar acumulativo tipo embrague/trinquete (juntar aleja, separar acerca; repetir para seguir) con límites de `0,35×` y `4×` el radio del modelo y frenado suave.
     - **Autorrotación:** Giro automático suave tras 5 s de inactividad sin mano.
     - **Modo carrusel:** Deslizamiento rápido (swipe `left` / `right`) navega tarjetas; pellizco breve (`pinch-tap`) abre la tarjeta activa.
-  - Estética visual verde oscura sobria con acentos neón (#39ff88), fondo ASCII 2D ondulante sutil (`ascii-fx.js`) detrás del canvas WebGL y pantalla de carga con el logo oficial decodificado en arte ASCII con barra de terminal.
+  - Estética visual sobria exclusivamente en familia azul `#156082` (`#06141c`, `#0a1f2b`, `#0f2c3d`, `#5ea3c7`; texto `#e6f0f5` / `#9fb8c6`) y acento naranja `#e5871b` (con icono `⚠` para advertencias y errores), fondo ASCII 2D ondulante sutil (`ascii-fx.js`) detrás del canvas WebGL y pantalla de carga con el logo oficial decodificado en arte ASCII con barra de terminal.
   - Menú desplegable único accesible ("Menú ▾") para modelos y documentación, e icono flotante "Centrar vista" dentro del visor 3D.
-  - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
+  - Carrusel 3D cilíndrico (`carousel.js`) para Planos y Documentos: diferenciación visual entre PDF (azul claro e icono de documento) e imagen (naranja e icono de imagen), navegación fluida por rueda de mouse, teclado, arrastre, clics directos y gestos de mano.
   - Botón de cámara flotante junto a la webcam que alterna "Activar cámara" ↔ "Apagar cámara", inicia apagado y se recupera con gracia ante errores (`NotReadableError: Device in use`).
-  - Overlay de landmarks de 21 puntos, esqueleto óseo y línea de pellizco en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
+  - Overlay de landmarks de 21 puntos, esqueleto óseo en azul claro y línea de pellizco en naranja (`#e5871b`) en canvas 2D superpuesto sobre el video con reflejo CSS coordinado.
   - Guía visual interactiva de reglas de gestos adaptativa según el modo ("MODO 3D" vs "MODO CARRUSEL") con resaltado dinámico de la regla activa.
   - Navegación bidireccional limpia: "Volver al modelo", "Complejo" y "Edificio de Educación" siempre regresan al visor 3D, redimensionan el canvas y reanudan el render sin destruir el contexto WebGL.
   - Secciones de Documentos y Planos leídas dinámicamente desde `documentos.json` y `planos.json`:
@@ -57,15 +58,11 @@
 
 - `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })`:
   - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), dispose() }`.
-  - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "zooming" | "carousel" | "error"`.
+  - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"`.
   - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }` y `{ type: "pinch-tap" }`.
   - `setMode(mode)`: fija `"model"` o `"carousel"`.
 - `initUI({ onSelectModel, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:
   - Retorna: `{ setActiveModel(key), setLoading(progress), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), isDetailOpen(), getMode() }`.
-- `loadModel(key, { onProgress, configOverride })` / `disposeModel(object3d)`:
-  - Carga el GLB optimizado con Meshopt; si falla recurre al FBX. Normaliza Z-UP a Y-UP, centra en origen y apoya en Y=0.
-- Descriptores `documentos.json` y `planos.json`:
-  - Formato: `[{ "titulo": string, "archivo": string, "tipo": "pdf" | "imagen", "tamanoMB": number }]`.
 - `loadModel(key, { onProgress, configOverride })` / `disposeModel(object3d)`:
   - Carga el GLB optimizado con Meshopt; si falla recurre al FBX. Normaliza Z-UP a Y-UP, centra en origen y apoya en Y=0.
 - Descriptores `documentos.json` y `planos.json`:
@@ -102,7 +99,8 @@ Desarrollar una aplicación web local, ligera y funcional para presentar el Cent
 La primera versión permite:
 - Cargar y visualizar el complejo completo como maqueta general y el edificio de educación en detalle.
 - Rotación por mouse y por gestos de una mano (MediaPipe).
-- Zoom por gestos con dos manos.
+- Desplazamiento (pan) por puño cerrado con una mano.
+- Zoom por pellizco con una mano.
 - Rotación automática cuando no se detecte la mano tras 5 segundos.
 - Navegación hacia planos y documentos arquitectónicos.
 - Funcionamiento 100% sin conexión a internet y paquete portable para Windows.
