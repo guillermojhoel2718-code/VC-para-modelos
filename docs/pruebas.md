@@ -378,3 +378,23 @@
 | Navegador Dev: `getComputedStyle` | Escaneo de 90 elementos (3D/menú/guía) y 173 (carrusel) | OK | `forbiddenCount: 0` (cero verde, amarillo, morado o rojo) |
 | Navegador Dev y Portable: Consola | `preview_snapshot` | OK | 0 errores de consola; 60 FPS sostenidos (16.7 ms) |
 | Paquete portable | `npm run build:portable` + `serve.mjs` | OK | Complejo y Educación cargados, HTTP 206 Range en PDF verificado |
+
+
+---
+
+## 2026-11-30 — Fase 10: Zoom hacia el Punto del Pellizco, Retorno sin Saltos y Registro Dinámico de Modelos (AG-01 / AG-02)
+
+**Pruebas ejecutadas:**
+
+| Prueba | Comando / Entorno | Resultado | Detalle / Evidencia |
+|---|---|---|---|
+| Test unitario de gestos | `node tests/gesture-state.test.mjs` | OK | Pan 3D, zoom con embrague/trinquete, límites `0,35×`–`4×`, ancla Raycaster/plano, gracia `300 ms`, descarte de 2 frames, bordes, carrusel y NaN |
+| Test unitario de overlay | `node tests/hand-overlay.test.mjs` | OK | 21 conexiones, cero tonos verdes, paleta azul/naranja verificada |
+| Test de registro de modelos | `node tests/model-registry.test.mjs` | OK | Lectura/orden de `modelos.json`, fallback FBX, `convert-models --only` e idempotencia SHA-256 |
+| Compilación de producción | `npm run build` | OK | 27 módulos compilados por Vite v8.4.0 en ~546 ms sin errores |
+| Verificación offline | `node tools/check-offline.mjs` | OK | 0 referencias a CDNs externos en `dist/` |
+| Navegador Dev: Menú dinámico | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Carga inicial de `complejo`, cambio a `educacion` y retorno a `complejo` en GLB |
+| Navegador Dev: Planos y Documentos | `preview_evaluate` (`Promise.race` <= 5 s) | OK | 10 planos y 4 documentos en carrusel, apertura de visor PDF embebido y retorno limpio al modelo (`800×540`) |
+| Navegador Dev: Centrar vista | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `#reset-camera` restaura `controls.target` de distancia `27.12` a `0` |
+| Navegador Dev: Cámara sin webcam | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Recuperación con gracia ante `NotFoundError`: botón vuelve a `"Activar cámara"`, aviso `⚠`, `controls.enabled: true` |
+| Navegador Dev: Scroll `>6` y error `⚠` | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `.is-scrollable` activo con 7 modelos; fallo simulado mantiene `complejo` activo y muestra alerta `⚠`; 0 errores inesperados en consola |

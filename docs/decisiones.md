@@ -131,3 +131,15 @@
   - Se eliminaron todos los colores fuera de la paleta: amarillo `#eab308`, celeste `#38bdf8`, morado `#a855f7`, rojo `#f87171` / `#fecaca` y grises slate `#1e293b` / `#0f172a` / `0x93c5fd`.
   - Las advertencias y errores usan exclusivamente naranja `#e5871b` junto al icono `⚠` para distinguirse sin introducir rojo.
   - En el carrusel (`carousel.js`), los archivos PDF e imágenes se diferencian mediante insignia azul claro con icono de documento (`PDF`) frente a insignia naranja con icono de imagen (`IMAGEN`).
+
+
+## 2026-11-30 — Fase 10: Zoom hacia el Punto del Pellizco, Retorno sin Saltos y Registro Dinámico de Modelos (AG-01 / AG-02)
+
+- **D-033 (T-22, AG-01):** Precisión gestual y registro dinámico en `gesture-state.js`, `hand-controls.js`, `model-loader.js` y `convert-models.mjs`:
+  - Zoom por pellizco dirigido hacia el punto apuntado: al iniciar el pellizco se lanza un `Raycaster` contra el modelo activo (o contra el plano perpendicular en `target` como respaldo) fijando un ancla 3D estable durante ese pellizco, con límites `0,35×`–`4×` y caja de pan `1,5×`.
+  - Filtro adaptativo One Euro en palma y razón de pellizco; reinicio de referencias al perder la mano, periodo de gracia de `300 ms`, descarte de `2 frames` al reaparecer y atenuación en bordes.
+  - Incremento de sensibilidades `~1,5×` (rotación `7,8`, pan `2,7`, zoom `3,3`) e intervalo de inferencia reducido a `25 ms` (40 Hz).
+  - `getModelRegistry()` en `model-loader.js` lee y valida `app/public/models/modelos.json` con caché y respaldo interno; `convert-models.mjs` procesa dicho registro y soporta `--only <key>`.
+- **D-034 (T-23, AG-02):** Menú dinámico desde `modelos.json`, resiliencia de UI y empaquetado portable:
+  - `app/public/models/modelos.json` centraliza la definición declarativa de modelos; `model-selector.js`, `ui.js` y `main.js` construyen el menú desplegable dinámicamente, habilitan scroll vertical con `>6` modelos y, ante cualquier error de carga, muestran aviso naranja con `⚠` conservando el modelo anterior activo.
+  - `build-portable.mjs` incorpora `modelos.json` en `portable/app/models/` y omite los `.fbx` cuyo `.glb` optimizado exista.

@@ -1,0 +1,18 @@
+[
+  {
+    "key": "complejo",
+    "nombre": "Complejo",
+    "glb": "models/complejo/centro_san_luis_complejo_v1.glb",
+    "fbx": "models/complejo/centro_san_luis_complejo_v1.fbx",
+    "origen": "../fbx_edificio_educacion/Z_DEMO_COMPLETO.fbx",
+    "orden": 1
+  },
+  {
+    "key": "educacion",
+    "nombre": "Edificio de Educación",
+    "glb": "models/educacion/educacion_detalle_v1.glb",
+    "fbx": "models/educacion/educacion_detalle_v1.fbx",
+    "origen": "../fbx_edificio_educacion/Z_DEMO_EDUCACION_DETALLE.fbx",
+    "orden": 2
+  }
+]

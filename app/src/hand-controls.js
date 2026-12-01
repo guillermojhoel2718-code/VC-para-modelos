@@ -33,10 +33,6 @@
  * - "zooming": Pellizco detectado en modo modelo ("Pellizco: junta dedos para alejar, separa para acercar")
  * - "carousel": Mano activa en modo carrusel ("Modo carrusel: desliza para navegar o pellizca para abrir")
  * - "error": Error en getUserMedia o inferencia ("Error en el controlador de gestos")
- *
- * EVENTOS DE onGesture:
- * - { type: "swipe", direction: "left" | "right" }: Deslizamiento horizontal rápido de mano abierta en modo carrusel
- * - { type: "pinch-tap" }: Pellizco breve (<= 500 ms) en modo carrusel para abrir/seleccionar
  */
 
 import * as THREE from "three";
@@ -44,12 +40,211 @@ import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import { GESTURE_SETTINGS, createGestureState, smoothValue } from "./gesture-state.js";
 import { createHandOverlay } from "./hand-overlay.js";
 
-const BASE = import.meta.env.BASE_URL;
+const BASE = import.meta.env?.BASE_URL ?? "./";
 const WASM_PATH = `${BASE}mediapipe/wasm`;
 const MODEL_PATH = `${BASE}mediapipe/hand_landmarker.task`;
-const DETECTION_INTERVAL_MS = 40;
+export const DETECTION_INTERVAL_MS = 25;
+export const ZOOM_MIN_RADIUS_FACTOR = 0.35;
+export const ZOOM_MAX_RADIUS_FACTOR = 4.0;
+export const PAN_BOUNDS_SCALE = 1.5;
 const MIN_POLAR_ANGLE = 0.08;
 const MAX_POLAR_ANGLE = Math.PI * 0.48;
+
+/**
+ * Calcula el punto de anclaje 3D para el zoom hacia el cursor/pellizco (estilo Google Maps).
+ * Primero lanza un Raycaster desde las coordenadas NDC contra el modelo activo; si no hay
+ * intersección, intersecta contra el plano perpendicular a la vista que pasa por target.
+ * @param {Object} params
+ * @param {{x: number, y: number}} params.ndc
+ * @param {THREE.Camera} params.camera
+ * @param {THREE.Vector3} params.target
+ * @param {THREE.Object3D|null} [params.object]
+ * @param {THREE.Raycaster} [params.raycaster]
+ * @returns {{ point: THREE.Vector3, source: "model" | "plane" | "target" }}
+ */
+export function computeZoomAnchor({
+    ndc,
+    camera,
+    target,
+    object = null,
+    raycaster = new THREE.Raycaster()
+}) {
+    const safeTarget = target ? target.clone() : new THREE.Vector3();
+    if (!camera) {
+        return { point: safeTarget, source: "target" };
+    }
+
+    const nx = Number.isFinite(ndc?.x) ? THREE.MathUtils.clamp(ndc.x, -1, 1) : 0;
+    const ny = Number.isFinite(ndc?.y) ? THREE.MathUtils.clamp(ndc.y, -1, 1) : 0;
+
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(new THREE.Vector2(nx, ny), camera);
+
+    if (object) {
+        try {
+            object.updateMatrixWorld(true);
+            const hits = raycaster.intersectObject(object, true);
+            for (const hit of hits) {
+                const pt = hit?.point;
+                if (
+                    pt &&
+                    Number.isFinite(pt.x) &&
+                    Number.isFinite(pt.y) &&
+                    Number.isFinite(pt.z) &&
+                    hit.distance > 0
+                ) {
+                    return { point: pt.clone(), source: "model" };
+                }
+            }
+        } catch {
+            // Si alguna malla falla en raycast, recurrir al plano perpendicular a la vista
+        }
+    }
+
+    const viewDir = new THREE.Vector3();
+    camera.getWorldDirection(viewDir);
+    if (viewDir.lengthSq() < 1e-6) {
+        viewDir.subVectors(safeTarget, camera.position);
+        if (viewDir.lengthSq() < 1e-6) {
+            viewDir.set(0, 0, -1);
+        } else {
+            viewDir.normalize();
+        }
+    }
+
+    const viewPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(viewDir, safeTarget);
+    const planeHit = raycaster.ray.intersectPlane(viewPlane, new THREE.Vector3());
+    if (
+        planeHit &&
+        Number.isFinite(planeHit.x) &&
+        Number.isFinite(planeHit.y) &&
+        Number.isFinite(planeHit.z)
+    ) {
+        return { point: planeHit, source: "plane" };
+    }
+
+    return { point: safeTarget, source: "target" };
+}
+
+/**
+ * Aplica un paso de zoom moviendo tanto la cámara como controls.target hacia el ancla fija
+ * con el mismo factor de escala (equivalente a zoomToCursor de OrbitControls), preservando
+ * la distancia nextDistance y restringiendo target a la caja límite de pan (1,5×).
+ * @param {Object} params
+ * @param {THREE.Camera} params.camera
+ * @param {THREE.Vector3} params.target
+ * @param {THREE.Vector3|null} params.anchor
+ * @param {number} params.nextDistance
+ * @param {THREE.Vector3} params.minPan
+ * @param {THREE.Vector3} params.maxPan
+ * @returns {boolean}
+ */
+export function applyAnchoredZoomStep({
+    camera,
+    target,
+    anchor,
+    nextDistance,
+    minPan,
+    maxPan
+}) {
+    if (!camera || !target || !Number.isFinite(nextDistance) || nextDistance <= 0) {
+        return false;
+    }
+
+    const offset = camera.position.clone().sub(target);
+    const currentDistance = offset.length();
+    if (!Number.isFinite(currentDistance) || currentDistance <= 1e-4) {
+        return false;
+    }
+
+    const scale = nextDistance / currentDistance;
+    if (!Number.isFinite(scale) || scale <= 0) {
+        return false;
+    }
+
+    if (
+        !anchor ||
+        !Number.isFinite(anchor.x) ||
+        !Number.isFinite(anchor.y) ||
+        !Number.isFinite(anchor.z)
+    ) {
+        const dir = offset.normalize();
+        const nextPos = target.clone().addScaledVector(dir, nextDistance);
+        if (Number.isFinite(nextPos.x) && Number.isFinite(nextPos.y) && Number.isFinite(nextPos.z)) {
+            camera.position.copy(nextPos);
+            return true;
+        }
+        return false;
+    }
+
+    // Escalar cámara y target respecto al ancla con el mismo factor
+    const rawTarget = anchor.clone().addScaledVector(target.clone().sub(anchor), scale);
+    const rawCameraPos = anchor.clone().addScaledVector(camera.position.clone().sub(anchor), scale);
+
+    // Restringir el target dentro de la caja límite de pan 1,5× conservando el vector de vista
+    const clampedTarget = minPan && maxPan
+        ? rawTarget.clone().clamp(minPan, maxPan)
+        : rawTarget;
+    const clampCorrection = clampedTarget.clone().sub(rawTarget);
+    const finalCameraPos = rawCameraPos.add(clampCorrection);
+
+    if (
+        Number.isFinite(finalCameraPos.x) &&
+        Number.isFinite(finalCameraPos.y) &&
+        Number.isFinite(finalCameraPos.z) &&
+        Number.isFinite(clampedTarget.x) &&
+        Number.isFinite(clampedTarget.y) &&
+        Number.isFinite(clampedTarget.z)
+    ) {
+        camera.position.copy(finalCameraPos);
+        target.copy(clampedTarget);
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Calcula la siguiente distancia cámara-objetivo con embrague acumulativo, límites 0,35×..4×
+ * y frenado cuadrático suave en el 15% extremo del recorrido.
+ */
+export function computeZoomStepDistance({
+    currentDistance,
+    refDistance,
+    zoomFactor,
+    minDistance,
+    maxDistance,
+    dt,
+    zoomSmoothing = GESTURE_SETTINGS.ZOOM_SMOOTHING
+}) {
+    if (!Number.isFinite(currentDistance) || !Number.isFinite(refDistance) || !Number.isFinite(zoomFactor) || zoomFactor <= 0) {
+        return currentDistance;
+    }
+
+    const rawTargetDist = refDistance * zoomFactor;
+    const brakeZone = Math.max(1, (maxDistance - minDistance) * 0.15);
+    let brakeFactor = 1.0;
+
+    if (rawTargetDist < currentDistance && currentDistance < minDistance + brakeZone) {
+        const t = Math.max(0, (currentDistance - minDistance) / brakeZone);
+        brakeFactor = Math.max(0.04, t * t);
+    } else if (rawTargetDist > currentDistance && currentDistance > maxDistance - brakeZone) {
+        const t = Math.max(0, (maxDistance - currentDistance) / brakeZone);
+        brakeFactor = Math.max(0.04, t * t);
+    }
+
+    const desiredDist = THREE.MathUtils.clamp(rawTargetDist, minDistance, maxDistance);
+    const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+    const maxDeltaPerFrame = Math.max(0.2, currentDistance * 4.0) * safeDt;
+    const rawDelta = THREE.MathUtils.clamp(desiredDist - currentDistance, -maxDeltaPerFrame, maxDeltaPerFrame);
+    const zoomSmooth = 1 - Math.exp(-Math.max(0, zoomSmoothing) * safeDt);
+
+    return THREE.MathUtils.clamp(
+        currentDistance + rawDelta * brakeFactor * zoomSmooth,
+        minDistance,
+        maxDistance
+    );
+}
 
 export async function createHandController({
     video,
@@ -61,6 +256,7 @@ export async function createHandController({
 }) {
     const gesture = createGestureState({ mirrored: true, initialMode: "model" });
     const spherical = new THREE.Spherical();
+    const raycaster = new THREE.Raycaster();
     const overlay = createHandOverlay(overlayCanvas, video);
 
     let visionInstance = null;
@@ -82,11 +278,18 @@ export async function createHandController({
     let statusState = null;
     let autoRotateAmount = 0;
 
-    // Estado del embrague de zoom
+    // Estado del embrague de zoom con ancla 3D fija durante cada pellizco
     let zoomClutch = {
         active: false,
-        refDistance: 0
+        refDistance: 0,
+        anchor: null
     };
+
+    function resetZoomClutch() {
+        zoomClutch.active = false;
+        zoomClutch.refDistance = 0;
+        zoomClutch.anchor = null;
+    }
 
     // Límites de navegación según el tamaño del modelo
     const modelBounds = {
@@ -107,8 +310,8 @@ export async function createHandController({
             const sphere = box.getBoundingSphere(new THREE.Sphere());
             const radius = Math.max(1, sphere.radius);
 
-            // Bounding box x 1.5 para límite del objetivo (target)
-            const halfPan = size.clone().multiplyScalar(0.75);
+            // Caja límite de pan: 1,5× el tamaño del modelo (+/- 0.75 * size desde el centro)
+            const halfPan = size.clone().multiplyScalar(PAN_BOUNDS_SCALE * 0.5);
             halfPan.x = Math.max(halfPan.x, 8);
             halfPan.y = Math.max(halfPan.y, 8);
             halfPan.z = Math.max(halfPan.z, 8);
@@ -116,9 +319,9 @@ export async function createHandController({
             modelBounds.minPan = center.clone().sub(halfPan);
             modelBounds.maxPan = center.clone().add(halfPan);
 
-            // Límites de zoom: 0.35x y 4x el radio de la esfera envolvente
-            modelBounds.minDistance = Math.max(0.5, radius * 0.35);
-            modelBounds.maxDistance = Math.max(modelBounds.minDistance + 10, radius * 4.0);
+            // Límites de zoom: 0,35× y 4× el radio de la esfera envolvente
+            modelBounds.minDistance = Math.max(0.5, radius * ZOOM_MIN_RADIUS_FACTOR);
+            modelBounds.maxDistance = Math.max(modelBounds.minDistance + 10, radius * ZOOM_MAX_RADIUS_FACTOR);
 
             if (controls) {
                 controls.minDistance = modelBounds.minDistance;
@@ -187,7 +390,7 @@ export async function createHandController({
                 lastMonotonicTimestamp = Math.round(performance.now());
                 hands = [];
                 gesture.reset();
-                zoomClutch.active = false;
+                resetZoomClutch();
 
                 report("no-hand", "Sin mano detectada");
             } catch (error) {
@@ -220,7 +423,7 @@ export async function createHandController({
         overlay.clear();
         hands = [];
         gesture.reset();
-        zoomClutch.active = false;
+        resetZoomClutch();
         autoRotateAmount = 0;
 
         if (controls) {
@@ -234,7 +437,7 @@ export async function createHandController({
 
     function setMode(mode) {
         gesture.setMode(mode);
-        zoomClutch.active = false;
+        resetZoomClutch();
         if (mode === "carousel" && controls) {
             controls.autoRotate = false;
             autoRotateAmount = 0;
@@ -251,8 +454,9 @@ export async function createHandController({
         try {
             const dt = Number.isFinite(deltaSeconds) ? Math.max(0, deltaSeconds) : 0;
             const now = performance.now();
+            let didRunDetection = false;
 
-            // Muestreo controlado a ~25 FPS
+            // Muestreo controlado a ~40 FPS (25 ms) con timestamps estrictamente monótonos
             if (
                 landmarker &&
                 !isRecoveringDelegate &&
@@ -261,6 +465,7 @@ export async function createHandController({
                 video.currentTime !== lastVideoTime &&
                 now - lastDetectionTime >= DETECTION_INTERVAL_MS
             ) {
+                didRunDetection = true;
                 lastVideoTime = video.currentTime;
                 lastDetectionTime = now;
                 lastMonotonicTimestamp = Math.max(lastMonotonicTimestamp + 1, Math.round(now));
@@ -301,7 +506,11 @@ export async function createHandController({
                 overlay.resize();
             }
 
-            const state = gesture.update({ hands, deltaSeconds: dt });
+            const state = gesture.update({
+                hands,
+                deltaSeconds: dt,
+                hasFreshFrame: didRunDetection
+            });
 
             // Dibujar overlay con esqueleto, línea de pellizco y etiqueta de estado
             overlay.draw({
@@ -318,7 +527,7 @@ export async function createHandController({
                 }
             }
 
-            // Notificar estado a la UI
+            // Notificar estado a la UI (evitando parpadeo durante el periodo de gracia de 300 ms)
             const statusMap = {
                 "no-hand": ["no-hand", "Sin mano detectada"],
                 rotating: ["rotating", "Una mano: mueve para rotar el modelo"],
@@ -328,8 +537,10 @@ export async function createHandController({
             };
 
             if (landmarker && statusState !== "error") {
-                const reportData = statusMap[state.mode] || ["no-hand", "Sin mano detectada"];
-                report(reportData[0], reportData[1]);
+                if (!(state.mode === "no-hand" && state.inGracePeriod)) {
+                    const reportData = statusMap[state.mode] || ["no-hand", "Sin mano detectada"];
+                    report(reportData[0], reportData[1]);
+                }
             }
 
             // En modo carrusel no se mueven la cámara ni el modelo
@@ -337,7 +548,7 @@ export async function createHandController({
                 if (controls) {
                     controls.autoRotate = false;
                 }
-                zoomClutch.active = false;
+                resetZoomClutch();
                 return;
             }
 
@@ -347,10 +558,10 @@ export async function createHandController({
                 const currentDistance = camera.position.distanceTo(controls.target);
 
                 // 1. Rotación orbital con mano abierta
-                if (state.mode === "rotating" && !state.changed) {
-                    zoomClutch.active = false;
+                if (state.mode === "rotating" && !state.changed && !state.reentryStabilizing) {
+                    resetZoomClutch();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.ROTATION_SMOOTHING * dt);
-                    if (Number.isFinite(factor) && factor > 0) {
+                    if (Number.isFinite(factor) && factor > 0 && (state.rotationX !== 0 || state.rotationY !== 0)) {
                         const offset = camera.position.clone().sub(controls.target);
                         if (offset.lengthSq() > 0.0001) {
                             spherical.setFromVector3(offset);
@@ -373,18 +584,14 @@ export async function createHandController({
                 }
 
                 // 2. Desplazamiento (Pan) con puño cerrado
-                if (state.mode === "panning" && !state.changed) {
-                    zoomClutch.active = false;
+                if (state.mode === "panning" && !state.changed && !state.reentryStabilizing) {
+                    resetZoomClutch();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
-                    if (Number.isFinite(factor) && factor > 0) {
-                        // Velocidad proporcional a la distancia de la cámara al objetivo
+                    if (Number.isFinite(factor) && factor > 0 && (state.panDeltaX !== 0 || state.panDeltaY !== 0)) {
                         const panSpeed = currentDistance * factor;
-
-                        // Vectores del plano de pantalla de la cámara en el mundo
                         const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
                         const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
 
-                        // Desplazar cámara y target juntos; mover mano a la derecha mueve el modelo a la derecha
                         const deltaWorld = new THREE.Vector3()
                             .addScaledVector(camRight, -state.panDeltaX * panSpeed)
                             .addScaledVector(camUp, state.panDeltaY * panSpeed);
@@ -401,58 +608,49 @@ export async function createHandController({
                     }
                 }
 
-                // 3. Zoom relativo con embrague y trinquete (Pellizco índice-pulgar)
+                // 3. Zoom hacia el punto apuntado con embrague acumulativo y ancla fija por pellizco
                 if (state.mode === "zooming") {
-                    if (state.changed || !zoomClutch.active) {
+                    if ((state.changed || !zoomClutch.active) && !state.reentryStabilizing) {
+                        const anchorResult = computeZoomAnchor({
+                            ndc: state.pinchNdc || { x: 0, y: 0 },
+                            camera,
+                            target: controls.target,
+                            object,
+                            raycaster
+                        });
                         zoomClutch.active = true;
                         zoomClutch.refDistance = currentDistance;
+                        zoomClutch.anchor = anchorResult.point;
                     }
 
-                    if (state.zoomIgnored) {
-                        // Primeros ~120 ms: fijar referencia estable
+                    if (state.zoomIgnored || state.reentryStabilizing) {
                         zoomClutch.refDistance = currentDistance;
-                    } else if (Number.isFinite(state.zoomFactor) && state.zoomFactor > 0) {
-                        const rawTargetDist = zoomClutch.refDistance * state.zoomFactor;
-                        const minDist = modelBounds.minDistance;
-                        const maxDist = modelBounds.maxDistance;
+                    } else if (zoomClutch.active && Number.isFinite(state.zoomFactor) && state.zoomFactor > 0) {
+                        const nextDistance = computeZoomStepDistance({
+                            currentDistance,
+                            refDistance: zoomClutch.refDistance,
+                            zoomFactor: state.zoomFactor,
+                            minDistance: modelBounds.minDistance,
+                            maxDistance: modelBounds.maxDistance,
+                            dt,
+                            zoomSmoothing: GESTURE_SETTINGS.ZOOM_SMOOTHING
+                        });
 
-                        // Frenado suave al acercarse a los límites (zona de frenado del 15% del rango)
-                        const brakeZone = Math.max(1, (maxDist - minDist) * 0.15);
-                        let brakeFactor = 1.0;
-
-                        if (rawTargetDist < currentDistance && currentDistance < minDist + brakeZone) {
-                            // Acercándose al límite mínimo: frenar suavemente hasta 0
-                            const t = Math.max(0, (currentDistance - minDist) / brakeZone);
-                            brakeFactor = Math.max(0.04, t * t);
-                        } else if (rawTargetDist > currentDistance && currentDistance > maxDist - brakeZone) {
-                            // Alejándose hacia el límite máximo: frenar suavemente
-                            const t = Math.max(0, (maxDist - currentDistance) / brakeZone);
-                            brakeFactor = Math.max(0.04, t * t);
-                        }
-
-                        // Límite estricto de destino
-                        const desiredDist = THREE.MathUtils.clamp(rawTargetDist, minDist, maxDist);
-
-                        // Velocidad máxima por cuadro dependiente de la distancia
-                        const maxDeltaPerFrame = Math.max(0.15, currentDistance * 2.5) * dt;
-                        const rawDelta = THREE.MathUtils.clamp(desiredDist - currentDistance, -maxDeltaPerFrame, maxDeltaPerFrame);
-
-                        const zoomSmooth = 1 - Math.exp(-GESTURE_SETTINGS.ZOOM_SMOOTHING * dt);
-                        const nextDistance = THREE.MathUtils.clamp(
-                            currentDistance + rawDelta * brakeFactor * zoomSmooth,
-                            minDist,
-                            maxDist
-                        );
-
-                        const dir = camera.position.clone().sub(controls.target);
-                        if (dir.lengthSq() > 0.0001 && Number.isFinite(nextDistance)) {
-                            dir.normalize();
-                            camera.position.copy(controls.target.clone().addScaledVector(dir, nextDistance));
+                        if (
+                            applyAnchoredZoomStep({
+                                camera,
+                                target: controls.target,
+                                anchor: zoomClutch.anchor,
+                                nextDistance,
+                                minPan: modelBounds.minPan,
+                                maxPan: modelBounds.maxPan
+                            })
+                        ) {
                             controls.update();
                         }
                     }
                 } else {
-                    zoomClutch.active = false;
+                    resetZoomClutch();
 
                     // Si la cámara quedó fuera de rango por otra interacción, regresa con suavidad
                     if (currentDistance < modelBounds.minDistance || currentDistance > modelBounds.maxDistance) {
@@ -468,10 +666,11 @@ export async function createHandController({
                     }
                 }
 
-                // 4. Autorrotación tras 5 s sin manos
+                // 4. Autorrotación tras 5 s sin manos (inhibida durante el periodo de gracia)
+                const shouldAutoRotate = Boolean(state.autoRotate) && !state.inGracePeriod;
                 autoRotateAmount = smoothValue(
                     autoRotateAmount,
-                    state.autoRotate ? 1 : 0,
+                    shouldAutoRotate ? 1 : 0,
                     GESTURE_SETTINGS.AUTO_ROTATE_RAMP,
                     dt
                 );
@@ -513,6 +712,7 @@ export async function createHandController({
         update,
         setObject(nextObject) {
             object = nextObject;
+            resetZoomClutch();
             updateBounds(nextObject);
         },
         isHandDetected() {

@@ -474,6 +474,27 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
   - Validación integral: suites unitarias `gesture-state.test.mjs` y `hand-overlay.test.mjs`, compilación de producción, `check-offline.mjs`, pruebas en navegador en vivo (carga Complejo/Educación, "Centrar vista" tras pan, carrusel PDF + imagen, resaltado de `"panning"`/`"zooming"`/`"rotating"`, recuperación ante `NotReadableError`, 0 colores prohibidos en `getComputedStyle`), `build:portable` y prueba HTTP 206 del paquete portable.
   - Actualización de `CLAUDE.md`, `AGENTS.md`, `harness.md`, `docs/decisiones.md` y `docs/pruebas.md` al 2026-11-30.
 
+## Fase 10 — Zoom hacia el punto del pellizco, retorno sin saltos y registro dinámico de modelos (2026-11-30)
+
+### Tarea T-22 — Zoom anclado por Raycaster, filtro One Euro, reentrada limpia y `getModelRegistry()`
+**Responsable:** `AG-01`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Zoom por pellizco hacia el punto apuntado en `hand-controls.js` y `gesture-state.js`: lanzamiento de `Raycaster` al iniciar el pellizco para fijar un ancla 3D sobre la malla del modelo (o sobre el plano perpendicular en `target`), respetando los límites `0,35×`–`4×` el radio del modelo y la caja de pan `1,5×`.
+  - Filtro adaptativo One Euro en posición de palma y razón de pellizco; reinicio de referencias al perder la mano, periodo de gracia de `300 ms`, descarte de `2 frames` al reaparecer y atenuación progresiva cerca de los bordes del cuadro.
+  - Aumento de sensibilidades `~1,5×` (rotación `7,8`, pan `2,7`, zoom `3,3`) y muestreo de detección cada `25 ms` (40 Hz).
+  - Registro dinámico `getModelRegistry()` en `model-loader.js` leyendo `app/public/models/modelos.json` (con caché y respaldo interno), y `convert-models.mjs` gobernado por el registro con flag `--only <key>` y verificación incremental por mtime/SHA-256.
+  - Nuevas pruebas unitarias en `app/tests/model-registry.test.mjs` y ampliación de `app/tests/gesture-state.test.mjs`.
+
+### Tarea T-23 — Descriptor `modelos.json`, menú dinámico de modelos, empaquetado portable y verificación integrada
+**Responsable:** `AG-02`
+- **Estado:** Completada.
+- **Alcance implementado:**
+  - Creación de `app/public/models/modelos.json` y renderizado dinámico de opciones de modelos en `model-selector.js`, `ui.js`, `main.js`, `index.html` y `styles.css`.
+  - Activación automática de desplazamiento vertical (`.is-scrollable`) cuando existen `>6` modelos en el menú, y manejo de errores de carga con alerta naranja `⚠` manteniendo/restaurando el modelo anterior en escena y en el menú.
+  - Actualización de `build-portable.mjs` para leer `modelos.json`, copiar el descriptor al paquete portable y omitir `.fbx` redundantes cuando existe su `.glb` optimizado.
+  - Verificación integral: suites `gesture-state.test.mjs`, `hand-overlay.test.mjs` y `model-registry.test.mjs`, `npm run build`, `check-offline.mjs`, validación en navegador con Vite (`Complejo` ↔ `Edificio de Educación`, `Planos` y `Documentos` → retorno al modelo, "Centrar vista", botón de cámara sin webcam, scroll `>6` modelos, rollback con `⚠`, consola limpia) y cierre documental en `CLAUDE.md`, `AGENTS.md`, `harness.md`, `docs/decisiones.md` y `docs/pruebas.md`.
+
 ## Estado de tareas
 
 | Tarea | Descripción | Responsable | Estado |
@@ -502,6 +523,8 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
 | `Fase 9 (T-15)` | Desplazamiento con puño (`panning`), zoom acumulativo con límites y overlay azul/naranja | `AG-01` | Completada |
 | `Fase 9 (T-16)` | Paleta azul `#156082` y naranja `#e5871b`, guía de gestos con regla del puño | `AG-02` | Completada |
 | `Fase 9 (T-17)` | Unificación estricta solo azul/naranja, verificación integrada, portable y docs | `AG-02` | Completada |
+| `Fase 10 (T-22)` | Zoom hacia el punto del pellizco, filtro One Euro, retorno sin saltos y `getModelRegistry()` | `AG-01` | Completada |
+| `Fase 10 (T-23)` | Registro `modelos.json`, menú dinámico, rollback `⚠`, portable y verificación integrada | `AG-02` | Completada |
 | `I5.1` | Prueba integral con webcam física en entorno real | `CL-01` / Usuario | Pendiente (hardware usuario) |
 | `I5.2` | Grabación de video demostrativo de respaldo | `CL-01` / Usuario | Pendiente (a cargo de usuario) |
 

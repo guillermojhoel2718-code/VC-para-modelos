@@ -1,9 +1,10 @@
 /**
- * ui.js — Gestión de interfaz, estados, navegación simplificada y carrusel 3D.
+ * ui.js — Gestión de interfaz, menú dinámico de modelos, estados y carrusel 3D.
  */
 
 import { createCarousel } from "./carousel.js";
 import { createAsciiLogo, formatAsciiProgressBar, scrambleText } from "./ascii-fx.js";
+import { createModelSelector, loadModelRegistry } from "./model-selector.js";
 
 const HAND_MESSAGES = {
   idle: "Sin mano · girando automáticamente",
@@ -26,6 +27,8 @@ function formatWarningText(message, fallback) {
 const BASE_URL = import.meta.env.BASE_URL || "./";
 
 export function initUI({
+  models = null,
+  initialModelKey = null,
   onSelectModel = () => {},
   onStartCamera = () => {},
   onResetCamera = () => {},
@@ -35,7 +38,21 @@ export function initUI({
   // Elementos de navegación y menú
   const menuBtn = document.getElementById("main-menu-btn");
   const dropdownMenu = document.getElementById("main-menu");
-  const modelButtons = [...document.querySelectorAll("[data-model-key]")];
+  let modelMenuList = document.getElementById("model-menu-list");
+  if (!modelMenuList && dropdownMenu) {
+    modelMenuList = document.createElement("div");
+    modelMenuList.id = "model-menu-list";
+    modelMenuList.className = "menu-model-list";
+    modelMenuList.setAttribute("role", "group");
+    modelMenuList.setAttribute("aria-label", "Modelos 3D");
+    const separator = dropdownMenu.querySelector(".menu-separator");
+    if (separator) {
+      dropdownMenu.insertBefore(modelMenuList, separator);
+    } else {
+      dropdownMenu.prepend(modelMenuList);
+    }
+  }
+
   const sectionButtons = [...document.querySelectorAll("[data-section]")];
   const resetCameraBtn = document.getElementById("reset-camera");
   const closeContentBtn = document.getElementById("close-content-btn");
@@ -68,10 +85,37 @@ export function initUI({
   const progressBar = document.getElementById("loading-progress");
 
   let currentSection = "modelo";
+  let currentActiveModelKey = initialModelKey;
   let activeCarousel = null;
   let activePdfViewer = null;
   let isMenuOpen = false;
   let fadeOutTimeout = null;
+  let lastErrorSource = null;
+
+  // Selector dinámico de modelos dentro del submenú desplegable
+  const modelSelector = createModelSelector({
+    container: modelMenuList,
+    models: Array.isArray(models) ? models : [],
+    initialModelKey,
+    onSelectModel: (entry) => {
+      showSection("modelo");
+      onSelectModel(entry.key);
+    }
+  });
+
+  // Si initUI se invocó sin lista pre-cargada, obtener modelos dinámicamente
+  if (!Array.isArray(models)) {
+    loadModelRegistry()
+      .then((loadedModels) => {
+        const targetKey = currentActiveModelKey ?? loadedModels[0]?.key ?? null;
+        modelSelector.setModels(loadedModels, targetKey);
+      })
+      .catch((err) => {
+        showError(`No se pudo cargar el registro de modelos: ${err?.message || err}`, {
+          preserveCamera: true
+        });
+      });
+  }
 
   // Generar arte ASCII del logo para la pantalla de carga una sola vez
   const logoUrl = `${BASE_URL}brand/logo-chichimecas.png`;
@@ -90,8 +134,12 @@ export function initUI({
     dropdownMenu.hidden = !isMenuOpen;
     menuBtn.setAttribute("aria-expanded", String(isMenuOpen));
     if (isMenuOpen) {
-      const firstItem = dropdownMenu.querySelector(".menu-item");
-      firstItem?.focus();
+      const activeOrFirst =
+        dropdownMenu.querySelector(".menu-item.is-active:not(:disabled)") ||
+        dropdownMenu.querySelector(".menu-item:not(:disabled)") ||
+        dropdownMenu.querySelector(".menu-item");
+      activeOrFirst?.focus();
+      activeOrFirst?.scrollIntoView?.({ block: "nearest" });
     }
   }
 
@@ -137,19 +185,33 @@ export function initUI({
     }
   });
 
-  // Navegación con flechas dentro del menú desplegable
+  // Navegación con teclado dentro del menú desplegable (incluye soporte con scroll >6 modelos)
   dropdownMenu?.addEventListener("keydown", (e) => {
-    const items = [...dropdownMenu.querySelectorAll(".menu-item")];
+    const enabledItems = [...dropdownMenu.querySelectorAll(".menu-item:not(:disabled)")];
+    const items = enabledItems.length ? enabledItems : [...dropdownMenu.querySelectorAll(".menu-item")];
+    if (!items.length) return;
+
     const currentIndex = items.indexOf(document.activeElement);
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
       const nextIdx = (currentIndex + 1) % items.length;
       items[nextIdx]?.focus();
+      items[nextIdx]?.scrollIntoView?.({ block: "nearest" });
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       const prevIdx = (currentIndex - 1 + items.length) % items.length;
       items[prevIdx]?.focus();
+      items[prevIdx]?.scrollIntoView?.({ block: "nearest" });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+      items[0]?.scrollIntoView?.({ block: "nearest" });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      const last = items[items.length - 1];
+      last?.focus();
+      last?.scrollIntoView?.({ block: "nearest" });
     } else if (e.key === "Tab") {
       setMenuOpen(false);
     }
@@ -158,12 +220,25 @@ export function initUI({
   // =========================================================================
   // Control de Modelos y Secciones
   // =========================================================================
+  function setModels(nextModels, activeKey = undefined) {
+    if (activeKey !== undefined) {
+      currentActiveModelKey = activeKey;
+    }
+    modelSelector.setModels(nextModels, currentActiveModelKey ?? undefined);
+  }
+
   function setActiveModel(key) {
-    for (const button of modelButtons) {
+    currentActiveModelKey = key;
+    modelSelector.setActiveKey(key);
+
+    // Sincronizar cualquier botón adicional con data-model-key en el DOM
+    const allDomModelButtons = document.querySelectorAll("[data-model-key]");
+    for (const button of allDomModelButtons) {
       const active = button.dataset.modelKey === key;
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     }
+
     // Efecto sutil de decodificación en el título de la cabecera
     if (appHeading) {
       scrambleText(appHeading, "Centro Comunitario San Luis", 350);
@@ -172,6 +247,7 @@ export function initUI({
 
   function setLoading(progress) {
     const loading = progress !== null && progress !== undefined;
+    modelSelector.setLoading(loading);
 
     if (loading) {
       if (fadeOutTimeout) {
@@ -182,7 +258,6 @@ export function initUI({
         loadingPanel.hidden = false;
         loadingPanel.classList.remove("fade-out");
       }
-      for (const button of modelButtons) button.disabled = true;
 
       const asciiBarText = formatAsciiProgressBar(progress);
       if (loadingAsciiBar) loadingAsciiBar.innerHTML = asciiBarText;
@@ -200,16 +275,13 @@ export function initUI({
           progressBar.removeAttribute("value");
         }
       }
-    } else {
-      for (const button of modelButtons) button.disabled = false;
-      if (loadingPanel && !loadingPanel.hidden) {
-        loadingPanel.classList.add("fade-out");
-        fadeOutTimeout = setTimeout(() => {
-          if (loadingPanel.classList.contains("fade-out")) {
-            loadingPanel.hidden = true;
-          }
-        }, 350);
-      }
+    } else if (loadingPanel && !loadingPanel.hidden) {
+      loadingPanel.classList.add("fade-out");
+      fadeOutTimeout = setTimeout(() => {
+        if (loadingPanel.classList.contains("fade-out")) {
+          loadingPanel.hidden = true;
+        }
+      }, 350);
     }
   }
 
@@ -257,8 +329,9 @@ export function initUI({
     if (gestureGuide) {
       gestureGuide.hidden = !active;
     }
-    if (active && cameraError) {
+    if (active && cameraError && lastErrorSource === "camera") {
       cameraError.hidden = true;
+      lastErrorSource = null;
     }
   }
 
@@ -271,17 +344,32 @@ export function initUI({
     }
   }
 
-  function showError(message) {
+  function showError(message, { preserveCamera = false } = {}) {
     const formatted = formatWarningText(
       message,
       "La cámara no está disponible. Puedes explorar el modelo con el mouse."
     );
+    lastErrorSource = preserveCamera ? "model" : "camera";
     if (cameraError) {
       cameraError.hidden = false;
       cameraError.textContent = formatted;
     }
     setHandStatus({ state: "error", message: formatted });
-    setCameraActive(false);
+    if (!preserveCamera) {
+      setCameraActive(false);
+    }
+  }
+
+  function clearError({ onlyModelError = true } = {}) {
+    if (onlyModelError && lastErrorSource !== "model") return;
+    lastErrorSource = null;
+    if (cameraError) {
+      cameraError.hidden = true;
+    }
+    if (status?.dataset.state === "error") {
+      const isCamActive = webcamContainer?.dataset.active === "true";
+      setHandStatus({ state: isCamActive ? "no-hand" : "idle" });
+    }
   }
 
   function clearActivePdfViewer() {
@@ -471,13 +559,6 @@ export function initUI({
   // =========================================================================
   // Asignación de eventos en botones del DOM
   // =========================================================================
-  modelButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      showSection("modelo");
-      onSelectModel(button.dataset.modelKey);
-    });
-  });
-
   sectionButtons.forEach((button) => {
     button.addEventListener("click", () => {
       showSection(button.dataset.section);
@@ -516,11 +597,14 @@ export function initUI({
 
   return {
     setActiveModel,
+    setModels,
+    getModels: () => modelSelector.getModels(),
     setLoading,
     setHandStatus,
     setCameraActive,
     setCameraLoading,
     showError,
+    clearError,
     showSection,
     nextCarousel: () => activeCarousel?.next?.(),
     prevCarousel: () => activeCarousel?.prev?.(),

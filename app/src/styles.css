@@ -195,6 +195,38 @@ h1 {
   user-select: none;
 }
 
+.menu-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.menu-model-list.is-scrollable {
+  max-height: 15.5rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--primary-blue) var(--bg-deep);
+}
+
+.menu-model-list.is-scrollable::-webkit-scrollbar {
+  width: 6px;
+}
+
+.menu-model-list.is-scrollable::-webkit-scrollbar-track {
+  background: var(--bg-deep);
+  border-radius: 4px;
+}
+
+.menu-model-list.is-scrollable::-webkit-scrollbar-thumb {
+  background: var(--primary-blue);
+  border-radius: 4px;
+}
+
+.menu-model-list.is-scrollable::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
 .menu-item {
   width: 100%;
   display: flex;
@@ -210,6 +242,11 @@ h1 {
   cursor: pointer;
   text-align: left;
   transition: all 0.15s ease;
+}
+
+.menu-item:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .menu-item:hover,

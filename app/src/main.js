@@ -1,10 +1,12 @@
 import * as THREE from "three";
 import { createCamera, createCameraControls } from "./camera-controls.js";
-import { createModelSelector } from "./model-selector.js";
+import {
+    createModelSelector,
+    loadModelRegistry,
+    getInitialModelEntry
+} from "./model-selector.js";
 import * as modelLoader from "./model-loader.js";
 import { createAsciiBackground } from "./ascii-fx.js";
-
-const INITIAL_MODEL_KEY = "complejo";
 
 // Estado global de la aplicación
 let scene = null;
@@ -14,6 +16,9 @@ let cameraControls = null;
 let handController = null;
 let ui = null;
 let asciiBg = null;
+
+let modelRegistry = [];
+const modelRegistryMap = new Map();
 
 let activeModel = null;
 let activeModelKey = null;
@@ -98,34 +103,131 @@ function disposeModelSafe(modelObj) {
     }
 }
 
+function syncRegistryCache(list) {
+    modelRegistry = Array.isArray(list) ? list : [];
+    modelRegistryMap.clear();
+    for (const item of modelRegistry) {
+        if (item?.key) {
+            modelRegistryMap.set(item.key, item);
+        }
+    }
+}
+
 /**
  * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
  * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
  */
 function resolveModelUrl(rawPath) {
     if (!rawPath) return rawPath;
-    const clean = rawPath.startsWith("/") ? rawPath.slice(1) : rawPath;
+    if (/^(https?:|blob:|data:)/i.test(rawPath)) return rawPath;
+    let clean = rawPath.trim();
+    if (clean.startsWith("./")) {
+        clean = clean.slice(2);
+    } else if (clean.startsWith("/")) {
+        clean = clean.slice(1);
+    }
     const base = import.meta.env.BASE_URL || "./";
     return new URL(clean, new URL(base, window.location.href)).href;
 }
 
 async function loadModelWithFallback(key, { onProgress } = {}) {
     const loaderFn = Reflect.get(modelLoader, "loadModel") || modelLoader.loadFbxModel;
-    if (typeof loaderFn === "function") {
-        const baseConfig = modelLoader.MODEL_CONFIGS?.[key];
-        const configOverride = baseConfig ? {
-            glbPath: resolveModelUrl(baseConfig.glbPath),
-            fbxPath: resolveModelUrl(baseConfig.fbxPath),
-            path: resolveModelUrl(baseConfig.path)
-        } : undefined;
-
-        return await loaderFn(key, { onProgress, configOverride });
+    if (typeof loaderFn !== "function") {
+        throw new Error(`No se encontró función de carga para el modelo "${key}" en model-loader.js`);
     }
-    throw new Error(`No se encontró función de carga para el modelo "${key}" en model-loader.js`);
+
+    const hasLoaderRegistry = typeof Reflect.get(modelLoader, "getModelRegistry") === "function";
+
+    // Si la clave no está en el caché inicial, refrescar el registro por si cambió modelos.json
+    let entry = modelRegistryMap.get(key) || null;
+    let didForceReload = false;
+    if (!entry) {
+        try {
+            const refreshed = await loadModelRegistry(modelLoader, { forceReload: true });
+            syncRegistryCache(refreshed);
+            ui?.setModels?.(refreshed, activeModelKey);
+            entry = modelRegistryMap.get(key) || null;
+            didForceReload = true;
+        } catch {
+            // Si no se pudo refrescar, continuar con los datos disponibles
+        }
+    }
+
+    // Cuando model-loader.js exporta getModelRegistry(), delegar la resolución directamente a AG-01
+    if (hasLoaderRegistry) {
+        return await loaderFn(key, {
+            onProgress,
+            ...(didForceReload ? { registryOptions: { forceReload: true } } : {})
+        });
+    }
+
+    const legacyConfig = modelLoader.MODEL_CONFIGS?.[key];
+    const glbSource = entry?.glb || legacyConfig?.glbPath || "";
+    const fbxSource = entry?.fbx || legacyConfig?.fbxPath || legacyConfig?.path || "";
+
+    const configOverride = {};
+    if (glbSource) {
+        configOverride.glbPath = resolveModelUrl(glbSource);
+    }
+    if (fbxSource) {
+        const resolvedFbx = resolveModelUrl(fbxSource);
+        configOverride.fbxPath = resolvedFbx;
+        configOverride.path = resolvedFbx;
+    }
+    if (entry?.upAxis === "y" || entry?.upAxis === "z") {
+        configOverride.upAxis = entry.upAxis;
+    }
+
+    const overrideArg = Object.keys(configOverride).length > 0 ? configOverride : undefined;
+
+    try {
+        return await loaderFn(key, { onProgress, configOverride: overrideArg });
+    } catch (error) {
+        // Respaldo transitorio únicamente mientras model-loader.js aún no exporte getModelRegistry()
+        const hasLoaderRegistry = typeof Reflect.get(modelLoader, "getModelRegistry") === "function";
+        const isUnknownLegacyKey = /Clave de modelo desconocida/i.test(error?.message || "");
+        if (!hasLoaderRegistry && isUnknownLegacyKey && entry && (glbSource || fbxSource)) {
+            const templateKeys = Object.keys(modelLoader.MODEL_CONFIGS || {});
+            const templateKey = templateKeys[0];
+            if (templateKey) {
+                const strictOverride = {
+                    glbPath: glbSource ? resolveModelUrl(glbSource) : null,
+                    fbxPath: fbxSource ? resolveModelUrl(fbxSource) : null,
+                    path: fbxSource ? resolveModelUrl(fbxSource) : null,
+                    ...(entry.upAxis === "y" || entry.upAxis === "z"
+                        ? {
+                            rotationOffset: entry.upAxis === "z"
+                                ? { x: -Math.PI / 2, y: 0, z: 0 }
+                                : { x: 0, y: 0, z: 0 }
+                        }
+                        : {})
+                };
+                const fallbackResult = await loaderFn(templateKey, {
+                    onProgress,
+                    configOverride: strictOverride
+                });
+                if (fallbackResult?.model) {
+                    fallbackResult.model.userData.modelKey = key;
+                }
+                return fallbackResult;
+            }
+        }
+        throw error;
+    }
 }
 
 async function switchModel(key) {
-    if (activeModelKey === key && activeModel) return;
+    if (!key) return;
+    if (activeModelKey === key && activeModel) {
+        ui?.clearError?.({ onlyModelError: true });
+        ui?.setActiveModel?.(key);
+        return;
+    }
+
+    const previousModelKey = activeModelKey;
+    const hadActiveModel = Boolean(activeModel);
+    const targetEntry = modelRegistryMap.get(key);
+    const targetLabel = targetEntry?.nombre || key;
 
     const requestId = ++currentLoadRequestId;
     ui?.setLoading?.(0);
@@ -166,13 +268,26 @@ async function switchModel(key) {
             cameraControls.fitToObject(activeModel);
         }
 
+        ui?.clearError?.({ onlyModelError: true });
         ui?.setActiveModel?.(key);
         ui?.setLoading?.(null);
     } catch (error) {
         if (requestId === currentLoadRequestId) {
             console.error(`Error al cargar modelo [${key}]:`, error);
             ui?.setLoading?.(null);
-            ui?.showError?.(`No se pudo cargar el modelo "${key}": ${error.message}`);
+
+            // Si había un modelo activo previo, mantenerlo intacto en el visor y en el menú
+            if (hadActiveModel && previousModelKey) {
+                activeModelKey = previousModelKey;
+                ui?.setActiveModel?.(previousModelKey);
+                ensureRenderLoop();
+            }
+
+            const detail = error?.message || "archivo no disponible";
+            ui?.showError?.(
+                `⚠ No se pudo cargar el modelo "${targetLabel}": ${detail}`,
+                { preserveCamera: true }
+            );
         }
     }
 }
@@ -277,7 +392,7 @@ function resetCameraView() {
     }
 }
 
-async function initUIIntegration() {
+async function initUIIntegration(models, initialKey) {
     let uiModule = null;
     try {
         uiModule = await import("./ui.js");
@@ -288,6 +403,8 @@ async function initUIIntegration() {
     if (uiModule && typeof uiModule.initUI === "function") {
         try {
             ui = uiModule.initUI({
+                models,
+                initialModelKey: initialKey,
                 onSelectModel: (key) => switchModel(key),
                 onStartCamera: () => toggleCamera(),
                 onResetCamera: () => resetCameraView(),
@@ -302,8 +419,9 @@ async function initUIIntegration() {
 
     // Fallback tolerante si ui.js no existe
     const fallbackSelector = createModelSelector({
-        container: document.getElementById("model-selector") || undefined,
-        initialModelKey: INITIAL_MODEL_KEY,
+        container: document.getElementById("model-menu-list") || document.getElementById("model-selector") || undefined,
+        models,
+        initialModelKey: initialKey,
         onSelectModel: (config) => switchModel(config.key)
     });
 
@@ -327,6 +445,10 @@ async function initUIIntegration() {
         setActiveModel(key) {
             fallbackSelector?.setActiveKey?.(key);
         },
+        setModels(nextModels, nextActiveKey) {
+            fallbackSelector?.setModels?.(nextModels, nextActiveKey);
+        },
+        getModels: () => fallbackSelector?.getModels?.() || [],
         setLoading(progress) {
             if (loadingPanel) {
                 if (progress === null || progress === undefined) {
@@ -357,17 +479,20 @@ async function initUIIntegration() {
                 if (loading) startCamBtn.textContent = "Iniciando cámara…";
             }
         },
-        showError(msg) {
+        showError(msg, { preserveCamera = false } = {}) {
             const text = msg && String(msg).startsWith("⚠") ? msg : `⚠ ${msg || "Cámara no disponible"}`;
             if (cameraError) {
                 cameraError.hidden = false;
                 cameraError.textContent = text;
             }
-            if (startCamBtn) {
+            if (!preserveCamera && startCamBtn) {
                 startCamBtn.textContent = "Activar cámara";
                 startCamBtn.classList.remove("is-active");
                 startCamBtn.disabled = false;
             }
+        },
+        clearError() {
+            if (cameraError) cameraError.hidden = true;
         },
         showSection() {},
         nextCarousel() {},
@@ -545,12 +670,35 @@ async function init() {
     // Iniciar bucle de renderizado
     ensureRenderLoop();
 
+    // Cargar registro dinámico de modelos (getModelRegistry de AG-01 o modelos.json)
+    let registryLoadError = null;
+    try {
+        const loadedRegistry = await loadModelRegistry(modelLoader);
+        syncRegistryCache(loadedRegistry);
+    } catch (err) {
+        registryLoadError = err;
+        console.error("Error al leer el registro de modelos:", err);
+    }
+
+    const initialEntry = getInitialModelEntry(modelRegistry);
+
     // Integración de UI y hand-controls
-    await initUIIntegration();
+    await initUIIntegration(modelRegistry, initialEntry?.key ?? null);
     await initHandController();
 
-    // Carga inicial: únicamente el modelo "complejo"
-    await switchModel(INITIAL_MODEL_KEY);
+    if (registryLoadError) {
+        ui?.showError?.(
+            `⚠ No se pudo leer el registro de modelos: ${registryLoadError?.message || registryLoadError}`,
+            { preserveCamera: true }
+        );
+    } else if (initialEntry?.key) {
+        // Carga inicial: únicamente el modelo de menor "orden"
+        await switchModel(initialEntry.key);
+    } else {
+        ui?.showError?.("⚠ No hay modelos configurados en modelos.json.", {
+            preserveCamera: true
+        });
+    }
 
     // Exponer objeto de depuración para validación e inspección
     window.__APP_3D__ = {
@@ -562,6 +710,8 @@ async function init() {
         ui,
         getHandController: () => handController,
         getActiveModel: () => activeModel,
+        getActiveModelKey: () => activeModelKey,
+        getModelRegistry: () => [...modelRegistry],
         switchModel,
         onGesture: handleGesture,
         handleGesture
