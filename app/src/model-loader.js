@@ -393,6 +393,248 @@ function loadFbxPromise(loader, url, onProgress) {
     });
 }
 
+function parseGltfBufferPromise(loader, arrayBuffer, resourcePath = "") {
+    return new Promise((resolve, reject) => {
+        try {
+            loader.parse(
+                arrayBuffer,
+                resourcePath,
+                (gltf) => resolve(gltf),
+                (error) => reject(error)
+            );
+        } catch (err) {
+            reject(err);
+        }
+    });
+}
+
+const SUPPORTED_UPLOAD_FORMATS = new Set(["fbx", "glb", "gltf"]);
+
+function extractUploadFileInfo(file) {
+    if (!file || typeof file !== "object") {
+        throw new Error("[model-loader] No se proporcionó un archivo de modelo válido.");
+    }
+
+    const rawName = typeof file.name === "string" ? file.name.trim() : "";
+    if (!rawName) {
+        throw new Error("[model-loader] El archivo seleccionado no tiene nombre.");
+    }
+
+    const extMatch = rawName.match(/\.([a-z0-9]+)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "";
+    if (!SUPPORTED_UPLOAD_FORMATS.has(ext)) {
+        const shownExt = ext ? `.${ext}` : "sin extensión";
+        throw new Error(
+            `Formato de archivo no válido ("${shownExt}"). Selecciona un modelo .fbx, .glb o .gltf.`
+        );
+    }
+
+    if (typeof file.size === "number" && file.size <= 0) {
+        throw new Error(`El archivo "${rawName}" está vacío (0 bytes).`);
+    }
+
+    const cleanName = rawName.replace(/\.(fbx|glb|gltf)$/i, "").trim() || rawName;
+    return {
+        rawName,
+        name: cleanName,
+        format: ext
+    };
+}
+
+function emitUploadProgress(onProgress, loaded, total) {
+    if (typeof onProgress !== "function") return;
+    const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+    const safeLoaded = Number.isFinite(loaded) && loaded >= 0 ? loaded : 0;
+    const progress = safeTotal > 0 ? Math.max(0, Math.min(1, safeLoaded / safeTotal)) : NaN;
+    onProgress({
+        loaded: safeLoaded,
+        total: safeTotal,
+        lengthComputable: safeTotal > 0,
+        progress
+    });
+}
+
+/**
+ * Lee un File/Blob como ArrayBuffer sin copias adicionales, priorizando FileReader
+ * en navegador para emitir eventos de progreso reales en archivos grandes (~100 MB).
+ */
+function readFileAsArrayBuffer(file, { onProgress, fileReaderFactory } = {}) {
+    const totalBytes = typeof file.size === "number" && file.size > 0 ? file.size : 0;
+    const createReader = typeof fileReaderFactory === "function"
+        ? fileReaderFactory
+        : (typeof globalThis.FileReader === "function" ? () => new globalThis.FileReader() : null);
+
+    if (createReader) {
+        return new Promise((resolve, reject) => {
+            const reader = createReader();
+            emitUploadProgress(onProgress, 0, totalBytes);
+
+            reader.onprogress = (event) => {
+                const total = event?.lengthComputable && event.total > 0 ? event.total : totalBytes;
+                const loaded = typeof event?.loaded === "number" ? event.loaded : 0;
+                // Reservar el último 10% para el parseo y normalización geométrica
+                emitUploadProgress(onProgress, Math.round(loaded * 0.9), total);
+            };
+
+            reader.onerror = () => {
+                reject(
+                    new Error(
+                        reader.error?.message ||
+                        `No se pudo leer el archivo local "${file.name || ""}".`
+                    )
+                );
+            };
+
+            reader.onabort = () => {
+                reject(new Error(`Se canceló la lectura del archivo "${file.name || ""}".`));
+            };
+
+            reader.onload = () => {
+                const result = reader.result;
+                if (!(result instanceof ArrayBuffer) || result.byteLength === 0) {
+                    reject(new Error(`El archivo "${file.name || ""}" está vacío o no pudo leerse.`));
+                    return;
+                }
+                emitUploadProgress(onProgress, Math.round(result.byteLength * 0.9), result.byteLength);
+                resolve(result);
+            };
+
+            try {
+                reader.readAsArrayBuffer(file);
+            } catch (err) {
+                reject(err);
+            }
+        });
+    }
+
+    if (typeof file.arrayBuffer === "function") {
+        return (async () => {
+            emitUploadProgress(onProgress, 0, totalBytes);
+            const buffer = await file.arrayBuffer();
+            if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+                throw new Error(`El archivo "${file.name || ""}" está vacío o no pudo leerse.`);
+            }
+            emitUploadProgress(onProgress, Math.round(buffer.byteLength * 0.9), buffer.byteLength);
+            return buffer;
+        })();
+    }
+
+    return Promise.reject(
+        new Error("El entorno actual no soporta lectura de archivos locales (FileReader / arrayBuffer).")
+    );
+}
+
+/**
+ * Carga y normaliza un modelo 3D local subido por el usuario (.fbx, .glb o .gltf) directamente
+ * en memoria, sin peticiones de red ni persistencia en disco.
+ *
+ * @param {File} file - Instancia File o Blob con propiedad `name` (.fbx, .glb, .gltf).
+ * @param {Object} [options]
+ * @param {(event: { loaded: number, total: number, lengthComputable: boolean, progress: number }) => void} [options.onProgress]
+ * @param {"z"|"y"} [options.upAxis="z"] - Eje vertical de origen para archivos FBX ("z" por defecto para Revit).
+ * @param {number} [options.targetSize=16] - Tamaño máximo normalizado en unidades de escena.
+ * @param {Object} [options.loaders] - Inyección opcional `{ fbxLoader, gltfLoader }` para pruebas.
+ * @param {() => FileReader} [options.fileReaderFactory] - Fábrica opcional de FileReader para pruebas.
+ * @returns {Promise<{ object3d: THREE.Group, format: "fbx"|"glb"|"gltf", name: string, model: THREE.Group, bounds: Object }>}
+ */
+export async function loadModelFromFile(
+    file,
+    {
+        onProgress,
+        upAxis = "z",
+        targetSize = FALLBACK_TARGET_SIZE,
+        loaders,
+        fileReaderFactory
+    } = {}
+) {
+    const { rawName, name, format } = extractUploadFileInfo(file);
+    const resolvedUpAxis = typeof upAxis === "string" && upAxis.trim().toLowerCase() === "y" ? "y" : "z";
+    const resolvedTargetSize = Number.isFinite(Number(targetSize)) && Number(targetSize) > 0
+        ? Number(targetSize)
+        : FALLBACK_TARGET_SIZE;
+
+    const activeFbxLoader = loaders?.fbxLoader ?? defaultFbxLoader;
+    const activeGltfLoader = loaders?.gltfLoader ?? defaultGltfLoader;
+
+    let arrayBuffer = await readFileAsArrayBuffer(file, { onProgress, fileReaderFactory });
+    const byteLength = arrayBuffer.byteLength;
+
+    let parsedSource = null;
+    let normalized = null;
+
+    try {
+        if (format === "fbx") {
+            parsedSource = activeFbxLoader.parse(arrayBuffer, "");
+        } else {
+            const gltf = await parseGltfBufferPromise(activeGltfLoader, arrayBuffer, "");
+            parsedSource = gltf?.scene || gltf?.scenes?.[0] || null;
+        }
+
+        // Liberar referencia al ArrayBuffer crudo de inmediato (clave para FBX de ~100 MB)
+        arrayBuffer = null;
+
+        if (!parsedSource || typeof parsedSource.traverse !== "function") {
+            throw new Error("No se encontró una escena 3D válida dentro del archivo.");
+        }
+
+        let hasRenderableGeometry = false;
+        parsedSource.traverse((child) => {
+            if ((child.isMesh || child.isLine || child.isPoints) && child.geometry) {
+                hasRenderableGeometry = true;
+            }
+        });
+
+        if (!hasRenderableGeometry) {
+            throw new Error("El archivo no contiene mallas ni geometría 3D visible.");
+        }
+
+        applySourceUpAxis(parsedSource, resolvedUpAxis, format === "fbx" ? "fbx" : "glb");
+
+        normalized = normalizeModelTransform(parsedSource, {
+            key: `local:${name}`,
+            nombre: name,
+            upAxis: resolvedUpAxis,
+            targetSize: resolvedTargetSize,
+            scaleMultiplier: 1.0,
+            positionOffset: { x: 0, y: 0, z: 0 },
+            rotationOffset: { x: 0, y: 0, z: 0 },
+            centerOnGround: true
+        });
+
+        const box = normalized.bounds?.box;
+        if (
+            !box ||
+            box.isEmpty() ||
+            !Number.isFinite(box.min.x) ||
+            !Number.isFinite(box.min.y) ||
+            !Number.isFinite(box.min.z)
+        ) {
+            throw new Error("Las dimensiones del modelo son inválidas o están vacías.");
+        }
+
+        normalized.model.userData.modelKey = `upload:${name}`;
+        normalized.model.userData.modelName = name;
+        normalized.model.userData.fileName = rawName;
+        normalized.model.userData.upAxis = resolvedUpAxis;
+        normalized.model.userData.format = format;
+
+        emitUploadProgress(onProgress, byteLength, byteLength);
+
+        return {
+            object3d: normalized.model,
+            format,
+            name,
+            model: normalized.model,
+            bounds: normalized.bounds
+        };
+    } catch (parseError) {
+        arrayBuffer = null;
+        disposeModel(normalized?.model || parsedSource);
+        const detail = parseError?.message || String(parseError);
+        throw new Error(`El archivo "${rawName}" está corrupto o no pudo procesarse: ${detail}`);
+    }
+}
+
 function isLegacyDefaultOverride(key, overrideUrl, kind) {
     if (!overrideUrl || typeof overrideUrl !== "string") return false;
     const def = DEFAULT_MODEL_REGISTRY.find((d) => d.key === key);

@@ -2,7 +2,7 @@
  * @file hand-overlay.js
  * Visualización en canvas 2D de landmarks (21 puntos) y conexiones óseas para 1 o 2 manos,
  * línea conectora en naranja (#e5871b) entre los centros de palma durante el zoom a dos manos,
- * línea de pellizco en modo carrusel y etiqueta del gesto activo.
+ * línea de pellizco en modo carrusel y etiqueta del gesto activo (Rotar / Desplazar / Zoom / Carrusel).
  * Paleta estricta: familia azul #156082 y acento naranja #e5871b. Cero tonos verdes.
  */
 
@@ -142,9 +142,9 @@ export function createHandOverlay(canvas, video) {
             ctx.fillStyle = "rgba(10, 31, 43, 0.92)";
             ctx.fill();
             ctx.lineWidth = 1.8;
-            ctx.strokeStyle = "#44a9d4";
+            ctx.strokeStyle = "#5ea3c7";
             ctx.stroke();
-            ctx.fillStyle = "#44a9d4";
+            ctx.fillStyle = "#e6f0f5";
         } else {
             ctx.fillStyle = theme.badgeBg;
             ctx.fill();
@@ -159,7 +159,8 @@ export function createHandOverlay(canvas, video) {
     }
 
     /**
-     * Dibuja esqueletos de ambas manos, línea naranja entre centros de palma en zoom a dos manos y badge.
+     * Dibuja esqueletos de 1 o 2 manos, nodo central de puño en panning (1 mano),
+     * línea naranja entre centros de palma en zoom (2 manos) y badge de estado.
      */
     function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0 } = {}) {
         if (!ctx || !canvas) return;
@@ -206,10 +207,10 @@ export function createHandOverlay(canvas, video) {
         if (mappedHands.length === 0) return;
 
         // 1. Dibujar esqueleto y articulaciones de cada mano detectada
-        mappedHands.forEach(({ points, theme }) => {
+        mappedHands.forEach(({ points, palmCenter: pCenter, theme }) => {
             ctx.save();
             ctx.beginPath();
-            ctx.lineWidth = 2.2;
+            ctx.lineWidth = mode === "panning" ? 2.6 : 2.2;
             ctx.strokeStyle = theme.stroke;
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
@@ -224,6 +225,21 @@ export function createHandOverlay(canvas, video) {
             }
             ctx.stroke();
             ctx.restore();
+
+            // Indicador central azul claro en la palma cuando se desplaza con puño cerrado (1 mano)
+            if (mode === "panning" && mappedHands.length === 1) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(pCenter.x, pCenter.y, 6.0, 0, Math.PI * 2);
+                ctx.fillStyle = "rgba(94, 163, 199, 0.85)";
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.arc(pCenter.x, pCenter.y, 2.5, 0, Math.PI * 2);
+                ctx.fillStyle = "#e6f0f5";
+                ctx.fill();
+                ctx.restore();
+            }
 
             // Línea de pellizco naranja únicamente en modo carrusel
             const thumbTip = points[4];
@@ -288,11 +304,10 @@ export function createHandOverlay(canvas, video) {
             });
         });
 
-        // 2. Línea conectora entre centros de palma cuando hay dos manos
+        // 2. Línea conectora naranja (#e5871b) entre centros de palma en zoom a dos manos
         const isTwoHandZoom = mappedHands.length >= 2 && (mode === "zooming" || mode === "two-hands");
-        const isTwoHandPan = mappedHands.length >= 2 && mode === "panning";
 
-        if (isTwoHandZoom || isTwoHandPan) {
+        if (isTwoHandZoom) {
             const c1 = mappedHands[0].palmCenter;
             const c2 = mappedHands[1].palmCenter;
             const midX = (c1.x + c2.x) * 0.5;
@@ -300,18 +315,10 @@ export function createHandOverlay(canvas, video) {
 
             ctx.save();
             ctx.lineCap = "round";
-
-            if (isTwoHandZoom) {
-                // Línea naranja #e5871b entre los centros de palma durante el zoom a dos manos
-                ctx.strokeStyle = "rgba(229, 135, 27, 0.92)";
-                ctx.lineWidth = 3.2;
-                ctx.shadowColor = "#e5871b";
-                ctx.shadowBlur = 10;
-            } else {
-                // Línea azul claro entre centros de palma durante el pan a dos manos
-                ctx.strokeStyle = "rgba(68, 169, 212, 0.72)";
-                ctx.lineWidth = 2.4;
-            }
+            ctx.strokeStyle = "rgba(229, 135, 27, 0.92)";
+            ctx.lineWidth = 3.2;
+            ctx.shadowColor = "#e5871b";
+            ctx.shadowBlur = 10;
 
             ctx.beginPath();
             ctx.moveTo(c1.x, c1.y);
@@ -319,24 +326,18 @@ export function createHandOverlay(canvas, video) {
             ctx.stroke();
             ctx.restore();
 
-            // Nodos en centros de palma y punto medio de referencia
-            const accentColor = isTwoHandZoom ? "#e5871b" : "#44a9d4";
-            const coreColor = isTwoHandZoom ? "#fff6eb" : "#eaf6fc";
-
             for (const node of [c1, c2, { x: midX, y: midY, isMid: true }]) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, node.isMid ? 4.5 : 5.5, 0, Math.PI * 2);
-                ctx.fillStyle = accentColor;
-                if (isTwoHandZoom) {
-                    ctx.shadowColor = "#e5871b";
-                    ctx.shadowBlur = 8;
-                }
+                ctx.fillStyle = "#e5871b";
+                ctx.shadowColor = "#e5871b";
+                ctx.shadowBlur = 8;
                 ctx.fill();
 
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, 2.2, 0, Math.PI * 2);
-                ctx.fillStyle = coreColor;
+                ctx.fillStyle = "#fff6eb";
                 ctx.fill();
                 ctx.restore();
             }

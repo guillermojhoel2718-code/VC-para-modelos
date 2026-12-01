@@ -1,5 +1,6 @@
 /**
- * ui.js — Gestión de interfaz, menú dinámico de modelos, estados y carrusel 3D.
+ * ui.js — Gestión de interfaz en pestañas accesibles, subida de modelos en sesión,
+ * estados de visión por computadora y carrusel 3D unificado de Planos y Documentos.
  */
 
 import { createCarousel } from "./carousel.js";
@@ -7,15 +8,15 @@ import { createAsciiLogo, formatAsciiProgressBar, scrambleText } from "./ascii-f
 import { createModelSelector, loadModelRegistry } from "./model-selector.js";
 import { resolvePublicAssetUrl, resolveContentFileUrl } from "./model-loader.js";
 
-const HAND_MESSAGES = {
-  idle: "Sin manos · girando automáticamente",
+export const HAND_MESSAGES = {
+  idle: "Sin movimiento · girando automáticamente",
   loading: "Preparando visión por computadora…",
-  "no-hand": "Sin manos · girando automáticamente",
-  "one-hand": "1 mano detectada · rotando",
+  "no-hand": "Sin movimiento · girando automáticamente",
+  "one-hand": "Mano abierta · rotando",
   "two-hands": "2 manos · separar acerca, juntar aleja",
-  rotating: "1 mano detectada · rotando",
+  rotating: "Mano abierta · rotando",
+  panning: "Puño · desplazando",
   zooming: "2 manos · separar acerca, juntar aleja",
-  panning: "2 manos juntas · desplazando",
   carousel: "Control gestual en carrusel activo",
   error: "⚠ Cámara no disponible · usa el mouse"
 };
@@ -25,50 +26,63 @@ function formatWarningText(message, fallback) {
   return base.startsWith("⚠") ? base : `⚠ ${base}`;
 }
 
+export function formatFileSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function hasDraggedFiles(dataTransfer) {
+  if (!dataTransfer) return false;
+  const types = Array.from(dataTransfer.types || []);
+  return types.includes("Files");
+}
+
 export { resolveContentFileUrl };
 
 export function initUI({
   models = null,
   initialModelKey = null,
   onSelectModel = () => {},
+  onUploadFile = () => {},
+  onSelectSessionModel = () => {},
+  onFileDragStateChange = () => {},
   onStartCamera = () => {},
   onResetCamera = () => {},
   onReturnToModel = () => {},
   onSectionChange = () => {}
 } = {}) {
-  // Elementos de navegación y menú
-  const menuBtn = document.getElementById("main-menu-btn");
-  const dropdownMenu = document.getElementById("main-menu");
-  let modelMenuList = document.getElementById("model-menu-list");
-  if (!modelMenuList && dropdownMenu) {
-    modelMenuList = document.createElement("div");
-    modelMenuList.id = "model-menu-list";
-    modelMenuList.className = "menu-model-list";
-    modelMenuList.setAttribute("role", "group");
-    modelMenuList.setAttribute("aria-label", "Modelos 3D");
-    const separator = dropdownMenu.querySelector(".menu-separator");
-    if (separator) {
-      dropdownMenu.insertBefore(modelMenuList, separator);
-    } else {
-      dropdownMenu.prepend(modelMenuList);
-    }
-  }
-  if (dropdownMenu && modelMenuList) {
-    // Limpiar posibles botones estáticos heredados fuera de #model-menu-list
-    for (const staleBtn of dropdownMenu.querySelectorAll(":scope > [data-model-key]")) {
-      staleBtn.remove();
-    }
-  }
+  // Navegación principal por pestañas (role="tablist")
+  const tablist = document.getElementById("main-tablist");
+  const tabButtons = tablist ? [...tablist.querySelectorAll('[role="tab"]')] : [];
+  const sessionUploadCountBadge = document.getElementById("session-upload-count");
 
-  const sectionButtons = [...document.querySelectorAll("[data-section]")];
-  const resetCameraBtn = document.getElementById("reset-camera");
-  const closeContentBtn = document.getElementById("close-content-btn");
-
-  // Vistas y contenedores
+  // Controles en el visor 3D
   const scene = document.getElementById("scene");
+  const viewportHud = document.getElementById("viewport-hud");
+  const modelMenuList = document.getElementById("model-menu-list");
+  const activeSessionPill = document.getElementById("active-session-pill");
+  const viewportDropOverlay = document.getElementById("viewport-drop-overlay");
+  const resetCameraBtn = document.getElementById("reset-camera");
+
+  // Pestaña "Subir modelo"
+  const uploadSection = document.getElementById("upload-section");
+  const uploadTitle = document.getElementById("upload-title");
+  const uploadDropzone = document.getElementById("upload-dropzone");
+  const chooseModelBtn = document.getElementById("choose-model-btn");
+  const modelFileInput = document.getElementById("model-file-input");
+  const uploadFeedback = document.getElementById("upload-feedback");
+  const sessionModelsEmpty = document.getElementById("session-models-empty");
+  const sessionModelsList = document.getElementById("session-models-list");
+
+  // Pestaña "Planos y documentos"
   const contentSection = document.getElementById("content-section");
   const contentItems = document.getElementById("content-items");
   const contentTitle = document.getElementById("content-title");
+  const filterButtons = [...document.querySelectorAll("[data-content-filter]")];
+  const closeContentBtn = document.getElementById("close-content-btn");
   const appHeading = document.getElementById("app-heading");
   const imageViewer = document.getElementById("image-viewer");
 
@@ -93,13 +107,19 @@ export function initUI({
 
   let currentSection = "modelo";
   let currentActiveModelKey = initialModelKey;
+  let currentSessionUploads = [];
+  let isCurrentlyLoading = false;
   let activeCarousel = null;
   let activePdfViewer = null;
-  let isMenuOpen = false;
   let fadeOutTimeout = null;
   let lastErrorSource = null;
 
-  // Selector dinámico de modelos dentro del submenú desplegable
+  // Catálogo unificado en caché de planos (10) + documentos (4)
+  let unifiedCatalogCache = null;
+  let catalogLoadPromise = null;
+  let activeCatalogFilter = "all";
+
+  // Selector compacto de modelos de ejemplo sobre el visor
   const modelSelector = createModelSelector({
     container: modelMenuList,
     models: Array.isArray(models) ? models : [],
@@ -110,7 +130,6 @@ export function initUI({
     }
   });
 
-  // Si initUI se invocó sin lista pre-cargada, obtener modelos dinámicamente
   if (!Array.isArray(models)) {
     loadModelRegistry()
       .then((loadedModels) => {
@@ -133,49 +152,55 @@ export function initUI({
   });
 
   // =========================================================================
-  // Menú desplegable accesible
+  // Pestañas accesibles (role="tablist", flechas de teclado)
   // =========================================================================
-  function setMenuOpen(open) {
-    isMenuOpen = Boolean(open);
-    if (!dropdownMenu || !menuBtn) return;
-    dropdownMenu.hidden = !isMenuOpen;
-    menuBtn.setAttribute("aria-expanded", String(isMenuOpen));
-    if (isMenuOpen) {
-      const activeOrFirst =
-        dropdownMenu.querySelector(".menu-item.is-active:not(:disabled)") ||
-        dropdownMenu.querySelector(".menu-item:not(:disabled)") ||
-        dropdownMenu.querySelector(".menu-item");
-      activeOrFirst?.focus();
-      activeOrFirst?.scrollIntoView?.({ block: "nearest" });
+  function syncTabsAria(activeTabId) {
+    for (const tab of tabButtons) {
+      const isSelected = tab.dataset.tab === activeTabId;
+      tab.classList.toggle("is-active", isSelected);
+      tab.setAttribute("aria-selected", String(isSelected));
+      tab.tabIndex = isSelected ? 0 : -1;
     }
   }
 
-  function toggleMenu() {
-    setMenuOpen(!isMenuOpen);
-  }
-
-  if (menuBtn) {
-    menuBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleMenu();
+  tabButtons.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const targetTab = tab.dataset.tab || "modelo";
+      showSection(targetTab);
     });
-  }
+  });
 
-  // Cerrar menú con clic fuera o tecla Esc
-  document.addEventListener("click", (e) => {
-    if (isMenuOpen && !dropdownMenu?.contains(e.target) && !menuBtn?.contains(e.target)) {
-      setMenuOpen(false);
+  tablist?.addEventListener("keydown", (e) => {
+    if (!tabButtons.length) return;
+    const currentIdx = tabButtons.indexOf(document.activeElement);
+    if (currentIdx === -1) return;
+
+    let nextIdx = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      nextIdx = (currentIdx + 1) % tabButtons.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      nextIdx = (currentIdx - 1 + tabButtons.length) % tabButtons.length;
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      e.preventDefault();
+      nextIdx = tabButtons.length - 1;
+    }
+
+    if (nextIdx >= 0) {
+      const targetBtn = tabButtons[nextIdx];
+      targetBtn?.focus();
+      if (targetBtn?.dataset.tab) {
+        showSection(targetBtn.dataset.tab);
+      }
     }
   });
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (isMenuOpen) {
-        setMenuOpen(false);
-        menuBtn?.focus();
-        return;
-      }
-      // Si el modal de imagen o el visor PDF están abiertos, cerrarlos
       if (imageViewer?.open) {
         imageViewer.close();
         return;
@@ -185,47 +210,174 @@ export function initUI({
         if (contentItems) contentItems.hidden = false;
         return;
       }
-      // Si estamos en planos o documentos, regresar al visor 3D
       if (currentSection !== "modelo") {
         showSection("modelo");
       }
     }
   });
 
-  // Navegación con teclado dentro del menú desplegable (incluye soporte con scroll >6 modelos)
-  dropdownMenu?.addEventListener("keydown", (e) => {
-    const enabledItems = [...dropdownMenu.querySelectorAll(".menu-item:not(:disabled)")];
-    const items = enabledItems.length ? enabledItems : [...dropdownMenu.querySelectorAll(".menu-item")];
-    if (!items.length) return;
+  // =========================================================================
+  // Subida de modelos (input + arrastrar y soltar en zona y sobre el visor)
+  // =========================================================================
+  if (chooseModelBtn && modelFileInput) {
+    chooseModelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      modelFileInput.click();
+    });
+  }
 
-    const currentIndex = items.indexOf(document.activeElement);
+  if (uploadDropzone && modelFileInput) {
+    uploadDropzone.addEventListener("click", (e) => {
+      if (e.target.closest("button") || e.target === modelFileInput) return;
+      modelFileInput.click();
+    });
+  }
 
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIdx = (currentIndex + 1) % items.length;
-      items[nextIdx]?.focus();
-      items[nextIdx]?.scrollIntoView?.({ block: "nearest" });
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIdx = (currentIndex - 1 + items.length) % items.length;
-      items[prevIdx]?.focus();
-      items[prevIdx]?.scrollIntoView?.({ block: "nearest" });
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      items[0]?.focus();
-      items[0]?.scrollIntoView?.({ block: "nearest" });
-    } else if (e.key === "End") {
-      e.preventDefault();
-      const last = items[items.length - 1];
-      last?.focus();
-      last?.scrollIntoView?.({ block: "nearest" });
-    } else if (e.key === "Tab") {
-      setMenuOpen(false);
+  if (modelFileInput) {
+    modelFileInput.addEventListener("change", () => {
+      const file = modelFileInput.files?.[0];
+      if (file) {
+        onUploadFile(file);
+      }
+      modelFileInput.value = "";
+    });
+  }
+
+  let isWindowDraggingFile = false;
+
+  function setFileDragActive(active) {
+    const next = Boolean(active);
+    if (isWindowDraggingFile !== next) {
+      isWindowDraggingFile = next;
+      onFileDragStateChange(next);
+    }
+    if (viewportDropOverlay) {
+      viewportDropOverlay.hidden = !(next && currentSection === "modelo");
+    }
+    if (!next && uploadDropzone) {
+      uploadDropzone.classList.remove("is-dragover");
+    }
+  }
+
+  window.addEventListener("dragenter", (e) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    setFileDragActive(true);
+    if (uploadDropzone?.contains(e.target)) {
+      uploadDropzone.classList.add("is-dragover");
     }
   });
 
+  window.addEventListener("dragover", (e) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    setFileDragActive(true);
+    if (uploadDropzone) {
+      uploadDropzone.classList.toggle("is-dragover", uploadDropzone.contains(e.target));
+    }
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (!isWindowDraggingFile) return;
+    if (uploadDropzone && !uploadDropzone.contains(e.relatedTarget)) {
+      uploadDropzone.classList.remove("is-dragover");
+    }
+    if (!e.relatedTarget || !document.documentElement.contains(e.relatedTarget)) {
+      setFileDragActive(false);
+    }
+  });
+
+  window.addEventListener("drop", (e) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    setFileDragActive(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      onUploadFile(file);
+    }
+  });
+
+  function showUploadFeedback(message) {
+    if (!uploadFeedback) return;
+    const formatted = formatWarningText(message, "No se pudo procesar el archivo seleccionado.");
+    uploadFeedback.textContent = formatted;
+    uploadFeedback.hidden = false;
+  }
+
+  function clearUploadFeedback() {
+    if (!uploadFeedback) return;
+    uploadFeedback.hidden = true;
+    uploadFeedback.textContent = "";
+  }
+
+  function renderSessionUploads() {
+    const count = currentSessionUploads.length;
+
+    if (sessionUploadCountBadge) {
+      sessionUploadCountBadge.textContent = String(count);
+      sessionUploadCountBadge.hidden = count === 0;
+    }
+
+    if (sessionModelsEmpty) {
+      sessionModelsEmpty.hidden = count > 0;
+    }
+    if (!sessionModelsList) return;
+
+    sessionModelsList.hidden = count === 0;
+    sessionModelsList.replaceChildren();
+
+    for (const item of currentSessionUploads) {
+      const isItemActive = item.id === currentActiveModelKey;
+      const li = document.createElement("li");
+      li.className = "session-model-item";
+      li.classList.toggle("is-active", isItemActive);
+      li.dataset.sessionModelId = item.id;
+
+      const meta = document.createElement("div");
+      meta.className = "session-model-meta";
+
+      const formatBadge = document.createElement("span");
+      formatBadge.className = "card-badge badge-pdf";
+      formatBadge.textContent = String(item.format || "3D").toUpperCase();
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "session-model-name";
+      nameSpan.textContent = item.fileName || item.name;
+      nameSpan.title = item.fileName || item.name;
+
+      const sizeSpan = document.createElement("span");
+      sizeSpan.className = "session-model-size";
+      sizeSpan.textContent = formatFileSize(item.sizeBytes);
+
+      meta.append(formatBadge, nameSpan, sizeSpan);
+
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "button session-model-btn";
+      actionBtn.disabled = isCurrentlyLoading;
+      actionBtn.textContent = isItemActive ? "En el visor" : "Mostrar en visor";
+      actionBtn.addEventListener("click", () => {
+        onSelectSessionModel(item.id);
+      });
+
+      li.append(meta, actionBtn);
+      sessionModelsList.appendChild(li);
+    }
+  }
+
+  function setSessionUploads(entries, activeKey = undefined) {
+    currentSessionUploads = Array.isArray(entries) ? [...entries] : [];
+    if (activeKey !== undefined) {
+      currentActiveModelKey = activeKey;
+    }
+    renderSessionUploads();
+  }
+
   // =========================================================================
-  // Control de Modelos y Secciones
+  // Control de Modelos y Estados
   // =========================================================================
   function setModels(nextModels, activeKey = undefined) {
     if (activeKey !== undefined) {
@@ -234,11 +386,10 @@ export function initUI({
     modelSelector.setModels(nextModels, currentActiveModelKey ?? undefined);
   }
 
-  function setActiveModel(key) {
+  function setActiveModel(key, { sessionLabel = null } = {}) {
     currentActiveModelKey = key;
     modelSelector.setActiveKey(key);
 
-    // Sincronizar cualquier botón adicional con data-model-key en el DOM
     const allDomModelButtons = document.querySelectorAll("[data-model-key]");
     for (const button of allDomModelButtons) {
       const active = button.dataset.modelKey === key;
@@ -246,15 +397,36 @@ export function initUI({
       button.setAttribute("aria-pressed", String(active));
     }
 
-    // Efecto sutil de decodificación en el título de la cabecera
+    if (activeSessionPill) {
+      const matchedSession = !sessionLabel
+        ? currentSessionUploads.find((u) => u.id === key)
+        : null;
+      const resolvedSessionLabel = sessionLabel || matchedSession?.fileName || null;
+      if (resolvedSessionLabel) {
+        activeSessionPill.textContent = `Sesión: ${resolvedSessionLabel}`;
+        activeSessionPill.title = resolvedSessionLabel;
+        activeSessionPill.hidden = false;
+      } else {
+        activeSessionPill.hidden = true;
+        activeSessionPill.textContent = "";
+      }
+    }
+
+    renderSessionUploads();
+
     if (appHeading) {
       scrambleText(appHeading, "Centro Comunitario San Luis", 350);
     }
   }
 
-  function setLoading(progress) {
+  function setLoading(progress, customLabel = null) {
     const loading = progress !== null && progress !== undefined;
+    isCurrentlyLoading = loading;
     modelSelector.setLoading(loading);
+    if (chooseModelBtn) {
+      chooseModelBtn.disabled = loading;
+    }
+    renderSessionUploads();
 
     if (loading) {
       if (fadeOutTimeout) {
@@ -269,10 +441,11 @@ export function initUI({
       const asciiBarText = formatAsciiProgressBar(progress);
       if (loadingAsciiBar) loadingAsciiBar.innerHTML = asciiBarText;
       if (loadingLabel) {
+        const baseLabel = customLabel || "CARGANDO MODELO 3D";
         if (Number.isFinite(progress)) {
-          loadingLabel.textContent = `CARGANDO MODELO 3D [${Math.round(progress * 100)}%]`;
+          loadingLabel.textContent = `${baseLabel} [${Math.round(progress * 100)}%]`;
         } else {
-          loadingLabel.textContent = "CARGANDO MODELO 3D";
+          loadingLabel.textContent = baseLabel;
         }
       }
       if (progressBar) {
@@ -305,11 +478,11 @@ export function initUI({
       }
     }
 
-    // Resaltado dinámico en la guía de gestos
     ruleElements.forEach((rule) => {
       const primaryRule = rule.dataset.rule;
       const altRule = rule.dataset.altRule;
-      const isMatch = primaryRule === state || altRule === state;
+      const isMatch = primaryRule === state || altRule === state ||
+        (state === "no-hand" && primaryRule === "no-hand");
       rule.classList.toggle("is-active", Boolean(isMatch));
       rule.setAttribute("aria-current", String(Boolean(isMatch)));
     });
@@ -379,6 +552,9 @@ export function initUI({
     }
   }
 
+  // =========================================================================
+  // Catálogo Unificado: Planos (10) + Documentos (4) en un solo carrusel
+  // =========================================================================
   function clearActivePdfViewer() {
     if (activePdfViewer) {
       activePdfViewer.remove();
@@ -386,73 +562,201 @@ export function initUI({
     }
   }
 
-  function showSection(section) {
-    currentSection = section;
-    const isModel = section === "modelo";
+  async function fetchJsonListSafe(relPath) {
+    const url = resolvePublicAssetUrl(relPath);
+    const res = await fetch(url);
+    const contentType = res.headers?.get?.("content-type") || "";
+    if (!res.ok || contentType.includes("text/html")) {
+      throw new Error(`No se pudo leer ${relPath} (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  }
+
+  function loadUnifiedCatalog() {
+    if (unifiedCatalogCache) {
+      return Promise.resolve(unifiedCatalogCache);
+    }
+    if (catalogLoadPromise) {
+      return catalogLoadPromise;
+    }
+
+    catalogLoadPromise = Promise.allSettled([
+      fetchJsonListSafe("planos/planos.json"),
+      fetchJsonListSafe("documentos/documentos.json")
+    ])
+      .then(([planosRes, docsRes]) => {
+        const planosRaw = planosRes.status === "fulfilled" ? planosRes.value : [];
+        const docsRaw = docsRes.status === "fulfilled" ? docsRes.value : [];
+
+        if (planosRes.status === "rejected" && docsRes.status === "rejected") {
+          throw planosRes.reason || new Error("No se pudieron leer planos ni documentos");
+        }
+
+        const planosItems = planosRaw.map((item) => ({
+          ...item,
+          categoria: "plano",
+          isPlans: true
+        }));
+        const docItems = docsRaw.map((item) => ({
+          ...item,
+          categoria: "documento",
+          isPlans: false
+        }));
+
+        const combined = [...planosItems, ...docItems];
+        unifiedCatalogCache = {
+          all: combined,
+          planos: planosItems,
+          documentos: docItems
+        };
+        updateFilterCounts(unifiedCatalogCache);
+        return unifiedCatalogCache;
+      })
+      .finally(() => {
+        catalogLoadPromise = null;
+      });
+
+    return catalogLoadPromise;
+  }
+
+  function updateFilterCounts(catalog) {
+    if (!catalog) return;
+    const countAll = document.querySelector('[data-filter-count="all"]');
+    const countPlanos = document.querySelector('[data-filter-count="planos"]');
+    const countDocs = document.querySelector('[data-filter-count="documentos"]');
+    if (countAll) countAll.textContent = String(catalog.all.length);
+    if (countPlanos) countPlanos.textContent = String(catalog.planos.length);
+    if (countDocs) countDocs.textContent = String(catalog.documentos.length);
+  }
+
+  function syncFilterButtons() {
+    for (const btn of filterButtons) {
+      const active = btn.dataset.contentFilter === activeCatalogFilter;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  function getFilteredCatalogItems(catalog) {
+    if (!catalog) return [];
+    if (activeCatalogFilter === "planos") return catalog.planos;
+    if (activeCatalogFilter === "documentos") return catalog.documentos;
+    return catalog.all;
+  }
+
+  function setCatalogFilter(filter = "all") {
+    const normalized = filter === "planos" || filter === "documentos" ? filter : "all";
+    activeCatalogFilter = normalized;
+    syncFilterButtons();
 
     clearActivePdfViewer();
-    setMenuOpen(false);
+    if (contentItems) contentItems.hidden = false;
 
+    if (unifiedCatalogCache && currentSection === "documentacion") {
+      const items = getFilteredCatalogItems(unifiedCatalogCache);
+      if (activeCarousel) {
+        activeCarousel.setItems(items);
+      } else {
+        renderCarousel(items);
+      }
+    }
+  }
+
+  filterButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setCatalogFilter(btn.dataset.contentFilter || "all");
+    });
+  });
+
+  function showSection(rawSection) {
+    let normalizedSection = rawSection;
+      if (rawSection === "planos") {
+      normalizedSection = "documentacion";
+      activeCatalogFilter = "planos";
+    } else if (rawSection === "documentos") {
+      normalizedSection = "documentacion";
+      activeCatalogFilter = "documentos";
+    } else if (rawSection !== "subir" && rawSection !== "documentacion") {
+      normalizedSection = "modelo";
+    } else if (rawSection === "documentacion" && currentSection !== "documentacion") {
+      // Al entrar desde la pestaña principal se muestran los 14 elementos juntos ("Todos")
+      activeCatalogFilter = "all";
+    }
+
+    syncFilterButtons();
+    currentSection = normalizedSection;
+    syncTabsAria(currentSection);
+
+    const isCarouselView = currentSection === "documentacion";
+    const isModelTab = currentSection === "modelo";
+    const isUploadTab = currentSection === "subir";
+
+    clearActivePdfViewer();
+    if (viewportDropOverlay) {
+      viewportDropOverlay.hidden = true;
+    }
+
+    // Conservar #scene montado y renderizando en "Modelo" y "Subir modelo" sin destruir WebGL
     if (scene) {
-      scene.hidden = !isModel;
-      scene.setAttribute("aria-hidden", String(!isModel));
+      scene.hidden = isCarouselView;
+      scene.setAttribute("aria-hidden", String(isCarouselView));
+    }
+    if (viewportHud) {
+      viewportHud.hidden = !isModelTab;
+    }
+    if (uploadSection) {
+      uploadSection.hidden = !isUploadTab;
     }
     if (contentSection) {
-      contentSection.hidden = isModel;
+      contentSection.hidden = !isCarouselView;
     }
 
-    // Actualizar guía de gestos según el modo activo
+    // Modo de gestos: "carousel" en Planos y documentos, "model" en las otras dos pestañas
     if (guideModeTag) {
-      guideModeTag.textContent = isModel ? "MODO 3D" : "MODO CARRUSEL";
+      guideModeTag.textContent = isCarouselView ? "MODO CARRUSEL" : "MODO 3D";
     }
-    if (modelGuideGroup) modelGuideGroup.hidden = !isModel;
-    if (carouselGuideGroup) carouselGuideGroup.hidden = isModel;
+    if (modelGuideGroup) modelGuideGroup.hidden = isCarouselView;
+    if (carouselGuideGroup) carouselGuideGroup.hidden = !isCarouselView;
 
-    onSectionChange(section);
+    onSectionChange(currentSection);
 
-    if (isModel) {
+    if (!isCarouselView) {
       if (activeCarousel) {
         activeCarousel.destroy();
         activeCarousel = null;
+      }
+      if (isUploadTab && uploadTitle) {
+        scrambleText(uploadTitle, "Subir Modelo 3D", 380);
+      } else if (isModelTab && appHeading) {
+        scrambleText(appHeading, "Centro Comunitario San Luis", 350);
       }
       onReturnToModel();
       return;
     }
 
-    const isPlans = section === "planos";
-    const titleText = isPlans ? "Planos Arquitectónicos" : "Documentos del Proyecto";
-    const dataPath = resolvePublicAssetUrl(
-      isPlans ? "planos/planos.json" : "documentos/documentos.json"
-    );
-
     if (contentTitle) {
-      scrambleText(contentTitle, titleText, 400);
+      scrambleText(contentTitle, "Planos y Documentos", 400);
     }
 
     if (contentItems) {
+      contentItems.hidden = false;
       contentItems.replaceChildren();
       const loadingMsg = document.createElement("p");
       loadingMsg.className = "empty-state";
-      loadingMsg.textContent = "Cargando contenido…";
+      loadingMsg.textContent = "Cargando planos y documentos…";
       contentItems.appendChild(loadingMsg);
     }
 
-    fetch(dataPath)
-      .then((res) => {
-        const contentType = res.headers?.get?.("content-type") || "";
-        if (!res.ok || contentType.includes("text/html")) {
-          throw new Error(`No se pudo leer ${titleText.toLowerCase()} (HTTP ${res.status})`);
-        }
-        return res.json();
-      })
-      .then((items) => {
-        if (currentSection !== section) return;
-        renderCarousel(Array.isArray(items) ? items : [], isPlans);
+    loadUnifiedCatalog()
+      .then((catalog) => {
+        if (currentSection !== "documentacion") return;
+        renderCarousel(getFilteredCatalogItems(catalog));
       })
       .catch((err) => {
-        console.error(`Error al cargar catálogo de ${section} (${dataPath}):`, err);
-        if (currentSection !== section) return;
-        renderEmpty(isPlans ? "Aún no hay planos disponibles" : "Aún no hay documentos disponibles");
+        console.error("Error al cargar catálogo de planos y documentos:", err);
+        if (currentSection !== "documentacion") return;
+        renderEmpty("Aún no hay planos ni documentos disponibles");
       });
   }
 
@@ -464,7 +768,7 @@ export function initUI({
     contentItems.replaceChildren(empty);
   }
 
-  function renderCarousel(items, isPlans) {
+  function renderCarousel(items) {
     if (!contentItems) return;
     contentItems.hidden = false;
     clearActivePdfViewer();
@@ -475,27 +779,29 @@ export function initUI({
     }
 
     if (!items.length) {
-      renderEmpty(isPlans ? "Aún no hay planos disponibles" : "Aún no hay documentos disponibles");
+      renderEmpty("No hay elementos disponibles en este filtro");
       return;
     }
 
     activeCarousel = createCarousel(contentItems, items, {
-      isPlans,
+      ariaLabel: "Carrusel de planos y documentos",
       onOpen: (item) => {
+        const itemIsPlans = Boolean(item.isPlans);
         const isPdf = item.tipo === "pdf" || (!item.tipo && item.archivo?.toLowerCase().endsWith(".pdf"));
         if (isPdf) {
-          openPdfViewer(item, isPlans);
+          openPdfViewer(item, itemIsPlans);
         } else {
-          openImageViewer(item, isPlans);
+          openImageViewer(item, itemIsPlans);
         }
       }
     });
   }
 
-  function openImageViewer(item, isPlans) {
+  function openImageViewer(item, isPlans = true) {
     if (!imageViewer || !item) return;
+    const resolvedIsPlans = typeof item.isPlans === "boolean" ? item.isPlans : Boolean(isPlans);
     const rawFile = item.archivo || "";
-    const localPath = resolveContentFileUrl(isPlans, rawFile);
+    const localPath = item.url || resolveContentFileUrl(resolvedIsPlans, rawFile);
 
     const img = imageViewer.querySelector("img");
     if (img) {
@@ -505,12 +811,13 @@ export function initUI({
     imageViewer.showModal();
   }
 
-  function openPdfViewer(item, isPlans) {
+  function openPdfViewer(item, isPlans = false) {
     if (!contentSection || !contentItems || !item) return;
     clearActivePdfViewer();
 
+    const resolvedIsPlans = typeof item.isPlans === "boolean" ? item.isPlans : Boolean(isPlans);
     const rawFile = item.archivo || "";
-    const localPath = resolveContentFileUrl(isPlans, rawFile);
+    const localPath = item.url || resolveContentFileUrl(resolvedIsPlans, rawFile);
     const sizeStr = Number.isFinite(item.tamanoMB)
       ? `${item.tamanoMB.toFixed(1)} MB`
       : (item.tamanoMB ? `${item.tamanoMB} MB` : "");
@@ -591,12 +898,6 @@ export function initUI({
   // =========================================================================
   // Asignación de eventos en botones del DOM
   // =========================================================================
-  sectionButtons.forEach((button) => {
-    button.addEventListener("click", () => {
-      showSection(button.dataset.section);
-    });
-  });
-
   if (closeContentBtn) {
     closeContentBtn.addEventListener("click", () => {
       showSection("modelo");
@@ -635,17 +936,25 @@ export function initUI({
     setActiveModel,
     setModels,
     getModels: () => modelSelector.getModels(),
+    setSessionUploads,
     setLoading,
     setHandStatus,
     setCameraActive,
     setCameraLoading,
     showError,
     clearError,
+    showUploadFeedback,
+    clearUploadFeedback,
     showSection,
+    getSection: () => currentSection,
+    setCatalogFilter,
+    getCarousel: () => activeCarousel,
+    openImageViewer,
+    openPdfViewer,
     nextCarousel: () => activeCarousel?.next?.(),
     prevCarousel: () => activeCarousel?.prev?.(),
     openCurrentCarousel: () => activeCarousel?.openCurrent?.(),
     isDetailOpen: () => Boolean(activePdfViewer || imageViewer?.open),
-    getMode: () => (currentSection === "modelo" ? "model" : "carousel")
+    getMode: () => (currentSection === "documentacion" ? "carousel" : "model")
   };
 }

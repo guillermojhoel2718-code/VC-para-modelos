@@ -1,5 +1,5 @@
 /**
- * model-selector.js — Registro dinámico y selector accesible de modelos 3D.
+ * model-selector.js — Registro dinámico y selector compacto accesible de modelos 3D.
  */
 
 export const MAX_VISIBLE_MENU_MODELS = 6;
@@ -150,24 +150,29 @@ export function createModelSelector({
             return;
         }
 
+        const isInsideMenu = Boolean(container.closest('[role="menu"]'));
         container.replaceChildren();
         container.classList.toggle("is-scrollable", modelList.length > MAX_VISIBLE_MENU_MODELS);
 
         for (const entry of modelList) {
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.setAttribute("role", "menuitem");
-            btn.className = "menu-item";
+            if (isInsideMenu) {
+                btn.setAttribute("role", "menuitem");
+                btn.className = "menu-item";
+            } else {
+                btn.className = "model-chip";
+            }
             btn.dataset.modelKey = entry.key;
             btn.setAttribute("aria-pressed", String(entry.key === activeKey));
 
             const indicator = document.createElement("span");
-            indicator.className = "menu-item-indicator";
+            indicator.className = isInsideMenu ? "menu-item-indicator" : "model-chip-indicator";
             indicator.setAttribute("aria-hidden", "true");
-            indicator.textContent = "▶";
+            indicator.textContent = isInsideMenu ? "▶" : "●";
 
             const labelSpan = document.createElement("span");
-            labelSpan.className = "menu-item-label";
+            labelSpan.className = isInsideMenu ? "menu-item-label" : "model-chip-label";
             labelSpan.textContent = entry.nombre;
 
             btn.append(indicator, labelSpan);
@@ -188,7 +193,7 @@ export function createModelSelector({
         modelList = normalizeModelRegistry(nextModels);
         if (nextActiveKey !== undefined) {
             activeKey = nextActiveKey;
-        } else if (!activeKey && modelList.length > 0) {
+        } else if (activeKey === undefined && modelList.length > 0) {
             activeKey = modelList[0].key;
         }
         renderButtons();
@@ -199,7 +204,7 @@ export function createModelSelector({
         syncButtons();
     }
 
-    // Funciona con cualquier key, incluso si aún no se ha renderizado o es externa
+    // Soporta cualquier key (incluyendo null o keys de sesión como "session:1" para desmarcar chips)
     function setActiveKey(modelKey) {
         activeKey = modelKey;
         syncButtons();

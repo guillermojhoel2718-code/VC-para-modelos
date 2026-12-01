@@ -1,4 +1,4 @@
-# harness.md — Orquestación de agentes
+﻿# harness.md — Orquestación de agentes
 
 ## Equipo de agentes
 
@@ -563,3 +563,17 @@ Nota: C4.4 reasignada de CX-02 a AG-02.
 | `I5.1` | Prueba integral con webcam física en entorno real | `CL-01` / Usuario | Pendiente (hardware usuario) |
 | `I5.2` | Grabación de video demostrativo de respaldo | `CL-01` / Usuario | Pendiente (a cargo de usuario) |
 
+## Fase 12 — Gestos calibrados y carga de modelos en sesión (2026-12-01)
+
+### Tareas T-28/T-29 — Interrumpidas por cuota
+- **Estado:** Interrumpidas antes de verificación integrada; continuadas en T-30/T-31.
+
+### Tareas T-30/T-31 — Gestos y pestaña Subir modelo
+- **Responsable:** CX-01 (T-30), CX-02 (T-31).
+- **Estado:** Implementación integrada en el árbol de trabajo.
+- **Alcance:** mano abierta rota; puño por curvatura de cuatro dedos desplaza con histéresis de 3 frames; dos manos solo hacen zoom por movimiento al punto medio (sensibilidad 0.65, zona muerta 0.004). Deduplicación de palmas <0.08, score handedness ≥0.60 y umbrales de dos manos 3/4 frames. Autorrotación tras 2 s, velocidad 0.6. Tres pestañas: Modelo, Subir modelo (FBX/GLB/GLTF, solo sesión) y Planos y documentos (14 tarjetas). `loadModelFromFile` procesa archivos locales sin red ni persistencia.
+
+### Tarea T-33 — Verificación integrada y documentación
+- **Responsable:** CX-02.
+- **Estado:** Comandos automatizados y revisión estática completados; navegador no verificado porque el panel Deska requirió cambiar al workspace `web-presentacion` y no había operación de cambio disponible. Pendiente de verificación visual posterior, prueba con webcam real y video I5.2.
+- **Evidencia:** gesture-state, hand-overlay, model-registry, model-upload, smoke-assets, build, check-offline y build:portable terminaron con código 0. Script de IDs DOM: ninguna referencia ausente. Búsqueda de colores: sin verdes; solo azules/naranjas. Revisión estática: carga de archivo cableada, modo de controlador según pestaña, autorrotación con cámara apagada condicionada a que el controlador no corra.

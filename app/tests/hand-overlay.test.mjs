@@ -90,17 +90,25 @@ assert.ok(clearRectCalled, "clearRect debe ser ejecutado");
 const leftHand = Array.from({ length: 21 }, (_, i) => ({ x: 0.25, y: 0.45 + i * 0.005 }));
 const rightHand = Array.from({ length: 21 }, (_, i) => ({ x: 0.75, y: 0.45 + i * 0.005 }));
 
-// 4. Prueba con 1 mano en modo rotating (Rotar)
+// 4. Prueba con 1 mano abierta en modo rotating (Rotar)
 resetRecording();
 overlay.draw({ hands: [leftHand], mode: "rotating", pinchRatio: 0.25 });
 const singleHandArcs = drawnArcs;
 const singleHandSegments = segments.length;
 assert.ok(singleHandArcs > 0, "Debe dibujar arcos para 1 mano");
-assert.equal(singleHandSegments, 21, "Con 1 mano en modo rotating debe dibujar exactamente las 21 conexiones óseas (sin línea de pellizco)");
+assert.equal(singleHandSegments, 21, "Con 1 mano en modo rotating debe dibujar exactamente las 21 conexiones óseas");
 const hasOrangeInSingleRotate = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
-assert.equal(hasOrangeInSingleRotate, false, "En modo rotating de 1 mano no debe aparecer línea naranja de pellizco");
+assert.equal(hasOrangeInSingleRotate, false, "En modo rotating de 1 mano no debe aparecer línea naranja");
 
-// 5. Prueba con AMBAS MANOS en modo zooming: dibuja ambas manos + línea naranja entre centros de palma
+// 5. Prueba con 1 mano cerrada (puño) en modo panning (Desplazar)
+resetRecording();
+overlay.draw({ hands: [leftHand], mode: "panning" });
+assert.equal(segments.length, 21, "Con 1 mano en puño (panning) debe dibujar las 21 conexiones óseas");
+assert.ok(drawnArcs > singleHandArcs, "En panning de 1 mano debe dibujar también el nodo central de palma");
+const hasOrangeInSinglePan = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
+assert.equal(hasOrangeInSinglePan, false, "En modo panning no debe aparecer color naranja");
+
+// 6. Prueba con AMBAS MANOS en modo zooming: dibuja ambas manos + línea naranja entre centros de palma
 resetRecording();
 overlay.draw({ hands: [leftHand, rightHand], mode: "zooming" });
 assert.ok(drawnArcs >= singleHandArcs * 2, "Debe dibujar articulaciones de AMBAS manos");
@@ -113,13 +121,6 @@ assert.ok(
 );
 // Como cssMirrored es false en Node, X se espeja: 1 - 0.25 = 0.75 (960 px) y 1 - 0.75 = 0.25 (320 px)
 assert.ok(Math.abs(palmConnector.x1 - 960) < 2 && Math.abs(palmConnector.x2 - 320) < 2, "La línea naranja debe conectar exactamente los centros de palma de ambas manos");
-
-// 6. Prueba con AMBAS MANOS en modo panning: dibuja ambas manos + línea azul claro (sin naranja)
-resetRecording();
-overlay.draw({ hands: [leftHand, rightHand], mode: "panning" });
-assert.equal(segments.length, 42 + 1, "En panning a 2 manos debe dibujar esqueletos de ambas manos + conector");
-const hasOrangeInPan = recordedColors.some((c) => c.includes("229, 135, 27") || c.includes("e5871b"));
-assert.equal(hasOrangeInPan, false, "En modo panning no debe usarse naranja en la línea entre palmas");
 
 // 7. Prueba en modo carousel con pellizco activo (conserva línea naranja de pinch-tap)
 resetRecording();
@@ -141,4 +142,4 @@ assert.equal(hasGreen, false, "El overlay NO debe contener tonos verdes ni #39ff
 // 9. Limpieza
 overlay.dispose();
 
-console.log("hand-overlay tests passed successfully: AMBAS MANOS + LÍNEA NARANJA ENTRE PALMAS EN ZOOM + CERO VERDE (OK).");
+console.log("hand-overlay tests passed successfully: 1 MANO ROTAR/PUÑO-PAN + 2 MANOS ZOOM NARANJA + CERO VERDE (OK).");

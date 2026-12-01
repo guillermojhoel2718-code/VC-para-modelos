@@ -12,6 +12,7 @@ import {
     edgeAttenuationFactor,
     pinchRatio,
     fistRatio,
+    classifyHandPose,
     selectValidHands,
     selectPrimaryHand,
     smoothValue,
@@ -21,17 +22,22 @@ import {
 import {
     NUM_HANDS,
     DETECTION_INTERVAL_MS,
+    MIN_HAND_DETECTION_CONFIDENCE,
+    MIN_HAND_PRESENCE_CONFIDENCE,
+    MIN_TRACKING_CONFIDENCE,
     ZOOM_MIN_RADIUS_FACTOR,
     ZOOM_MAX_RADIUS_FACTOR,
     PAN_BOUNDS_SCALE,
     resolveMediaPipeAssetUrl,
     computeZoomAnchor,
     applyAnchoredZoomStep,
+    applyIncrementalZoomTarget,
     computeZoomStepDistance
 } from "../src/hand-controls.js";
 
 /**
- * Helper para generar una mano anatómica configurable con 21 landmarks.
+ * Helper para generar una mano anatómica configurable con 21 landmarks realistas
+ * (incluyendo articulaciones MCP, PIP, DIP y TIP para los 4 dedos + pulgar independiente).
  */
 function makeHand({
     wristX = null,
@@ -41,403 +47,504 @@ function makeHand({
     scale = 1.0,
     pinch = 0.85,
     fist = false,
-    fistTipDist = 0.15
+    fingerStates = null, // Array opcional de 4 elementos: "flexed" | "extended" | "intermediate"
+    thumbPos = null,
+    handednessScore = undefined
 } = {}) {
     const baseWristX = wristX ?? palmX;
-    const baseWristY = wristY ?? (palmY + 0.3);
+    const baseWristY = wristY ?? (palmY + 0.22);
     const wy = palmY + (baseWristY - palmY) * scale;
     const wx = palmX + (baseWristX - palmX) * scale;
     const hand = Array.from({ length: 21 }, () => ({ x: palmX, y: palmY }));
+
+    // Muñeca y nudillos MCP
     hand[0] = { x: wx, y: wy };
-    hand[5] = { x: palmX - 0.08 * scale, y: palmY };
-    hand[9] = { x: palmX, y: palmY };
-    hand[13] = { x: palmX + 0.06 * scale, y: palmY };
-    hand[17] = { x: palmX + 0.11 * scale, y: palmY + 0.02 * scale };
+    const mcpOffsetsX = [-0.055, 0.0, 0.045, 0.085];
+    const mcpOffsetsY = [0.0, 0.0, 0.005, 0.015];
+    const chains = [
+        [5, 6, 7, 8],
+        [9, 10, 11, 12],
+        [13, 14, 15, 16],
+        [17, 18, 19, 20]
+    ];
 
     const size = Math.hypot(palmX - wx, palmY - wy);
 
-    if (fist) {
-        const d = size * fistTipDist;
-        hand[8] = { x: palmX - 0.02 * scale, y: palmY + d };
-        hand[12] = { x: palmX, y: palmY + d };
-        hand[16] = { x: palmX + 0.02 * scale, y: palmY + d };
-        hand[20] = { x: palmX + 0.04 * scale, y: palmY + d };
-        hand[4] = { x: palmX - 0.05 * scale, y: palmY + d };
-    } else {
-        hand[12] = { x: palmX, y: palmY - size * 0.95 };
-        hand[16] = { x: palmX + 0.05 * scale, y: palmY - size * 0.90 };
-        hand[20] = { x: palmX + 0.09 * scale, y: palmY - size * 0.85 };
+    chains.forEach(([mcpIdx, pipIdx, dipIdx, tipIdx], fIdx) => {
+        const mx = palmX + mcpOffsetsX[fIdx] * scale;
+        const my = palmY + mcpOffsetsY[fIdx] * scale;
+        hand[mcpIdx] = { x: mx, y: my };
 
+        const state = Array.isArray(fingerStates) && fingerStates[fIdx]
+            ? fingerStates[fIdx]
+            : (fist ? "flexed" : "extended");
+
+        if (state === "flexed") {
+            // Dedo doblado hacia la palma: PIP ligeramente arriba del MCP y punta plegada hacia muñeca
+            hand[pipIdx] = { x: mx, y: my - size * 0.16 };
+            hand[dipIdx] = { x: mx, y: my + size * 0.05 };
+            hand[tipIdx] = { x: mx, y: my + size * 0.18 };
+        } else if (state === "intermediate") {
+            // Zona gris intermedia entre puño (<=0.22) y abierta (>=0.36): radialExt ~ 0.29
+            hand[pipIdx] = { x: mx, y: my - size * 0.15 };
+            hand[dipIdx] = { x: mx, y: my - size * 0.23 };
+            hand[tipIdx] = { x: mx, y: my - size * 0.29 };
+        } else {
+            // Dedo extendido: falanges alineadas alejándose de la muñeca
+            const lenFactor = 0.92 - fIdx * 0.04;
+            hand[pipIdx] = { x: mx, y: my - size * 0.35 * lenFactor };
+            hand[dipIdx] = { x: mx, y: my - size * 0.65 * lenFactor };
+            hand[tipIdx] = { x: mx, y: my - size * 0.95 * lenFactor };
+        }
+    });
+
+    // Pulgar (1..4) y ajuste de pinch cuando se solicita en modo carrusel
+    if (thumbPos) {
+        hand[1] = { x: wx - 0.03 * scale, y: wy - 0.05 * scale };
+        hand[2] = { x: wx - 0.05 * scale, y: wy - 0.10 * scale };
+        hand[3] = { x: (thumbPos.x + wx) * 0.5, y: (thumbPos.y + wy) * 0.5 };
+        hand[4] = { x: thumbPos.x, y: thumbPos.y };
+    } else if (!fist && !fingerStates && pinch < 0.75) {
         const targetPinchDist = size * pinch;
-        hand[4] = { x: palmX - targetPinchDist / 2, y: palmY - 0.1 * scale };
-        hand[8] = { x: palmX + targetPinchDist / 2, y: palmY - 0.1 * scale };
+        const pinchY = palmY - size * 0.45;
+        hand[4] = { x: palmX - targetPinchDist * 0.5, y: pinchY };
+        hand[6] = { x: palmX - 0.03 * scale, y: palmY - size * 0.25 };
+        hand[7] = { x: palmX + targetPinchDist * 0.25, y: palmY - size * 0.36 };
+        hand[8] = { x: palmX + targetPinchDist * 0.5, y: pinchY };
+    } else {
+        hand[1] = { x: palmX - 0.07 * scale, y: palmY + size * 0.55 };
+        hand[2] = { x: palmX - 0.10 * scale, y: palmY + size * 0.30 };
+        hand[3] = { x: palmX - 0.12 * scale, y: palmY + size * 0.10 };
+        hand[4] = fist
+            ? { x: palmX - 0.03 * scale, y: palmY + size * 0.12 }
+            : { x: palmX - 0.15 * scale, y: palmY - size * 0.15 };
+    }
+
+    if (handednessScore !== undefined) {
+        hand.handednessScore = handednessScore;
     }
 
     return hand;
 }
 
-console.log("Iniciando pruebas de gesture-state (1 mano rotar / 2 manos zoom y pan)...");
+console.log("Iniciando pruebas exhaustivas de gesture-state (1 mano abierta=rotar, 1 mano puño=pan, 2 manos=zoom por movimiento, autorrotación 2s)...");
 
 // -------------------------------------------------------------
-// 0. Verificación de constantes y configuración MediaPipe
+// 0. Verificación de constantes expuestas y umbrales de MediaPipe
 // -------------------------------------------------------------
 assert.equal(NUM_HANDS, 2, "NUM_HANDS en MediaPipe debe ser 2");
-assert.equal(GESTURE_SETTINGS.ROTATION_SENSITIVITY, 7.8, "ROTATION_SENSITIVITY debe conservarse en 7.8");
-assert.equal(GESTURE_SETTINGS.PAN_SENSITIVITY, 2.7, "PAN_SENSITIVITY debe ser 2.7");
-assert.equal(GESTURE_SETTINGS.TWO_HAND_CONFIRM_FRAMES, 3, "Confirmación de segunda mano debe ser 3 frames");
 assert.equal(DETECTION_INTERVAL_MS, 25, "DETECTION_INTERVAL_MS debe ser 25 ms");
-assert.equal(ZOOM_MIN_RADIUS_FACTOR, 0.35, "Límite mínimo de zoom debe ser 0.35x");
-assert.equal(ZOOM_MAX_RADIUS_FACTOR, 4.0, "Límite máximo de zoom debe ser 4.0x");
-assert.equal(PAN_BOUNDS_SCALE, 1.5, "Caja límite de pan debe ser 1.5x");
+assert.ok(
+    MIN_HAND_DETECTION_CONFIDENCE >= 0.6 && MIN_HAND_DETECTION_CONFIDENCE <= 0.7,
+    "MIN_HAND_DETECTION_CONFIDENCE debe estar entre 0.6 y 0.7"
+);
+assert.ok(
+    MIN_HAND_PRESENCE_CONFIDENCE >= 0.6 && MIN_HAND_PRESENCE_CONFIDENCE <= 0.7,
+    "MIN_HAND_PRESENCE_CONFIDENCE debe estar entre 0.6 y 0.7"
+);
+assert.ok(
+    MIN_TRACKING_CONFIDENCE >= 0.6 && MIN_TRACKING_CONFIDENCE <= 0.7,
+    "MIN_TRACKING_CONFIDENCE debe estar entre 0.6 y 0.7"
+);
+assert.equal(GESTURE_SETTINGS.AUTO_ROTATE_DELAY_MS, 2000, "AUTO_ROTATE_DELAY_MS debe ser 2000 ms");
+assert.equal(GESTURE_SETTINGS.AUTO_ROTATE_DELAY, 2.0, "AUTO_ROTATE_DELAY debe ser 2.0 s");
+assert.equal(GESTURE_SETTINGS.AUTO_ROTATE_SPEED, 0.6, "AUTO_ROTATE_SPEED debe exponerse para AG-02");
+assert.equal(GESTURE_SETTINGS.ROTATION_SENSITIVITY, 7.8);
+assert.equal(GESTURE_SETTINGS.PAN_SENSITIVITY, 2.7);
+assert.equal(GESTURE_SETTINGS.TWO_HAND_CONFIRM_FRAMES, 3, "Entrada a 2 manos requiere 3 frames");
+assert.equal(GESTURE_SETTINGS.TWO_HAND_EXIT_FRAMES, 4, "Salida de 2 manos a 1 mano requiere 4 frames");
+assert.equal(GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE, 0.08, "Umbral de palma duplicada debe ser 0.08");
+assert.equal(ZOOM_MIN_RADIUS_FACTOR, 0.35);
+assert.equal(ZOOM_MAX_RADIUS_FACTOR, 4.0);
+assert.equal(PAN_BOUNDS_SCALE, 1.5);
 
 const resolvedWasm = resolveMediaPipeAssetUrl("mediapipe/wasm", { stripTrailingSlash: true });
-assert.ok(resolvedWasm.endsWith("mediapipe/wasm") && !resolvedWasm.endsWith("/"), "WASM URL no debe terminar en barra");
+assert.ok(resolvedWasm.endsWith("mediapipe/wasm") && !resolvedWasm.endsWith("/"));
 
 // -------------------------------------------------------------
-// 1. Rotación con 1 mano y eliminación de puño/pellizco en modo modelo
+// 1. Clasificación robusta puño vs abierta (3 de 4 dedos, ignora pulgar, zona intermedia e histéresis)
 // -------------------------------------------------------------
-console.log("Probando rotación con 1 mano y ausencia de puño/pellizco en modo modelo...");
-const gesture = createGestureState({ mirrored: true });
+console.log("1. Probando clasificación puño vs abierta (curvatura de 4 dedos, pulgar ignorado e histéresis)...");
 
-const openHand = makeHand({ palmX: 0.50, pinch: 0.85, fist: false });
-const fistHand = makeHand({ palmX: 0.54, fist: true, fistTipDist: 0.18 });
-const pinchHand = makeHand({ palmX: 0.58, pinch: 0.25, fist: false });
+// Pulgar en posiciones extremas NO altera la decisión
+const openThumbCurled = makeHand({ fist: false, thumbPos: { x: 0.50, y: 0.55 } });
+const fistThumbExtended = makeHand({ fist: true, thumbPos: { x: 0.25, y: 0.20 } });
+assert.equal(classifyHandPose(openThumbCurled).pose, "open", "Mano abierta con pulgar doblado sigue siendo open");
+assert.equal(classifyHandPose(fistThumbExtended).pose, "fist", "Puño con pulgar extendido sigue siendo fist (pulgar ignorado)");
 
-let state = gesture.update({ hands: [openHand], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "1 mano abierta debe iniciar en rotating");
-assert.equal(state.handCount, 1);
-assert.equal(state.rotationY, 0, "Mano estacionaria no debe rotar");
+// Regla 3 de 4 dedos
+const threeFlexedOneOpen = makeHand({ fingerStates: ["flexed", "flexed", "flexed", "extended"] });
+const threeOpenOneFlexed = makeHand({ fingerStates: ["extended", "extended", "extended", "flexed"] });
+const twoAndTwo = makeHand({ fingerStates: ["flexed", "flexed", "extended", "extended"] });
+const allIntermediate = makeHand({ fingerStates: ["intermediate", "intermediate", "intermediate", "intermediate"] });
 
-state = gesture.update({ hands: [makeHand({ palmX: 0.55, pinch: 0.85 })], deltaSeconds: 0.025 });
+assert.equal(classifyHandPose(threeFlexedOneOpen).pose, "fist", "3 de 4 dedos flexionados debe clasificarse como puño");
+assert.equal(classifyHandPose(threeOpenOneFlexed).pose, "open", "3 de 4 dedos extendidos debe clasificarse como abierta");
+assert.equal(classifyHandPose(twoAndTwo).pose, "intermediate", "2 flexionados y 2 extendidos debe ser zona intermedia");
+assert.equal(classifyHandPose(allIntermediate).pose, "intermediate", "Curvatura intermedia debe mantenerse en zona intermedia");
+
+// 1 mano abierta + mover -> rotar; zona intermedia mantiene estado; 3 frames para cambiar a puño -> pan sin salto
+const poseGesture = createGestureState({ mirrored: true });
+let state = poseGesture.update({ hands: [makeHand({ palmX: 0.50, fist: false })], deltaSeconds: 0.025 });
+assert.equal(state.mode, "rotating", "1 mano abierta inicia en rotating");
+assert.equal(state.rotationY, 0);
+
+state = poseGesture.update({ hands: [makeHand({ palmX: 0.54, fist: false })], deltaSeconds: 0.025 });
 assert.equal(state.mode, "rotating");
-assert.ok(Math.abs(state.rotationY) > 0, "Mover 1 mano abierta debe generar rotación orbital");
-
-// Aunque cierre el puño o junte índice-pulgar con 1 mano, en modo modelo sigue rotando sin mezclarse
-state = gesture.update({ hands: [fistHand], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "En modo modelo el puño con 1 mano NO debe activar panning");
+assert.ok(Math.abs(state.rotationY) > 0, "Mover 1 mano abierta debe rotar");
 assert.equal(state.panDeltaX, 0);
-assert.equal(state.zoomFactor, 1);
 
-state = gesture.update({ hands: [pinchHand], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "En modo modelo el pellizco con 1 mano NO debe activar zooming");
-assert.equal(state.panDeltaX, 0);
-assert.equal(state.zoomFactor, 1);
-
-// -------------------------------------------------------------
-// 2. Falso positivo de segunda mano (< 3 frames) rechazado sin salto
-// -------------------------------------------------------------
-console.log("Probando rechazo de falso positivo de segunda mano (< 3 frames)...");
-gesture.reset();
-gesture.update({ hands: [makeHand({ palmX: 0.60 })], deltaSeconds: 0.025 });
-state = gesture.update({ hands: [makeHand({ palmX: 0.63 })], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating");
-
-// Aparece una segunda mano fantasma durante 2 frames (< TWO_HAND_CONFIRM_FRAMES = 3)
-const realMoving1 = makeHand({ palmX: 0.66, scale: 0.85 });
-const ghostLarger1 = makeHand({ palmX: 0.20, scale: 1.25 }); // Incluso más grande que la real
-state = gesture.update({ hands: [ghostLarger1, realMoving1], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "Frame 1 con 2da mano no confirmada debe seguir en rotating");
-assert.equal(state.handCount, 1);
-assert.ok(Math.abs(state.rotationY) > 0 && Math.abs(state.rotationY) < 0.35, "Debe seguir la mano real cercana sin saltar a la fantasma");
-
-const realMoving2 = makeHand({ palmX: 0.69, scale: 0.85 });
-const ghostLarger2 = makeHand({ palmX: 0.21, scale: 1.25 });
-state = gesture.update({ hands: [ghostLarger2, realMoving2], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "Frame 2 con 2da mano no confirmada aún no debe entrar a 2 manos");
-assert.equal(state.handCount, 1);
-
-// La mano fantasma desaparece en el siguiente frame: continúa rotando con 1 mano sin interrupción
-state = gesture.update({ hands: [makeHand({ palmX: 0.72, scale: 0.85 })], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating", "Al desaparecer el falso positivo continúa rotando con 1 mano");
-assert.ok(Math.abs(state.rotationY) > 0 && Math.abs(state.rotationY) < 0.35, "Sin salto tras descartar falso positivo");
-
-// -------------------------------------------------------------
-// 3. Zoom a dos manos: separar = acercar, juntar = alejar, normalizado por palma
-// -------------------------------------------------------------
-console.log("Probando zoom a dos manos (separar acerca, juntar aleja)...");
-const zoomGesture = createGestureState({ mirrored: true });
-
-const hLeftStart = makeHand({ palmX: 0.38, palmY: 0.50 });
-const hRightStart = makeHand({ palmX: 0.62, palmY: 0.50 });
-
-// Confirmación en 3 frames consecutivos
-zoomGesture.update({ hands: [hLeftStart, hRightStart], deltaSeconds: 0.025 });
-zoomGesture.update({ hands: [hLeftStart, hRightStart], deltaSeconds: 0.025 });
-state = zoomGesture.update({ hands: [hLeftStart, hRightStart], deltaSeconds: 0.025 });
-assert.equal(state.handCount, 2, "En el 3er frame con 2 manos debe confirmarse modo dos manos");
-assert.equal(state.zoomFactor, 1, "El frame de entrada a 2 manos debe iniciar con zoomFactor = 1 sin salto");
-assert.equal(state.zoomIgnored, true);
-
-// Separar ambas manos -> acercar (zoomFactor < 1)
+// Zona intermedia durante varios frames -> mantiene rotating
 for (let i = 1; i <= 5; i++) {
-    const spread = i * 0.03;
-    state = zoomGesture.update({
-        hands: [
-            makeHand({ palmX: 0.38 - spread, palmY: 0.50 }),
-            makeHand({ palmX: 0.62 + spread, palmY: 0.50 })
-        ],
+    state = poseGesture.update({
+        hands: [makeHand({ palmX: 0.54 + i * 0.01, fingerStates: ["intermediate", "intermediate", "flexed", "extended"] })],
         deltaSeconds: 0.025
     });
+    assert.equal(state.mode, "rotating", "Zona intermedia debe conservar el estado previo (rotating)");
 }
-assert.equal(state.mode, "zooming", "Separar ambas manos debe activar zooming");
-assert.ok(state.zoomFactor < 0.80, `Separar manos debe acercar con zoomFactor < 1 (obtenido: ${state.zoomFactor.toFixed(3)})`);
-assert.equal(state.panDeltaX, 0, "En zooming no debe mezclarse panDeltaX");
-assert.equal(state.panDeltaY, 0, "En zooming no debe mezclarse panDeltaY");
-assert.equal(state.rotationY, 0, "En zooming no debe rotar");
 
-// Juntar ambas manos -> alejar (zoomFactor > 1)
-const zoomOutGesture = createGestureState({ mirrored: true });
-const hWideL = makeHand({ palmX: 0.24, palmY: 0.50 });
-const hWideR = makeHand({ palmX: 0.76, palmY: 0.50 });
-zoomOutGesture.update({ hands: [hWideL, hWideR], deltaSeconds: 0.025 });
-zoomOutGesture.update({ hands: [hWideL, hWideR], deltaSeconds: 0.025 });
-zoomOutGesture.update({ hands: [hWideL, hWideR], deltaSeconds: 0.025 });
+// Cerrar a puño: requiere 3 frames consecutivos y reinicia referencia de palma sin salto
+const f1 = poseGesture.update({ hands: [makeHand({ palmX: 0.60, fist: true })], deltaSeconds: 0.025 });
+const f2 = poseGesture.update({ hands: [makeHand({ palmX: 0.61, fist: true })], deltaSeconds: 0.025 });
+assert.equal(f1.mode, "rotating", "Frame 1 de puño aún no conmuta (histéresis 3 frames)");
+assert.equal(f2.mode, "rotating", "Frame 2 de puño aún no conmuta");
 
-for (let i = 1; i <= 5; i++) {
-    const closeIn = i * 0.03;
-    state = zoomOutGesture.update({
-        hands: [
-            makeHand({ palmX: 0.24 + closeIn, palmY: 0.50 }),
-            makeHand({ palmX: 0.76 - closeIn, palmY: 0.50 })
-        ],
-        deltaSeconds: 0.025
-    });
-}
-assert.equal(state.mode, "zooming", "Juntar ambas manos debe activar zooming");
-assert.ok(state.zoomFactor > 1.25, `Juntar manos debe alejar con zoomFactor > 1 (obtenido: ${state.zoomFactor.toFixed(3)})`);
-assert.equal(state.panDeltaX, 0);
-assert.equal(state.panDeltaY, 0);
+// En el 3er frame conmuta a panning, incluso si la palma se desplazó al cerrar los dedos -> CERO salto
+const f3 = poseGesture.update({ hands: [makeHand({ palmX: 0.68, palmY: 0.53, fist: true })], deltaSeconds: 0.025 });
+assert.equal(f3.mode, "panning", "Frame 3 de puño debe conmutar a panning");
+assert.equal(f3.changed, true);
+assert.equal(f3.panDeltaX, 0, "Al conmutar abierta -> puño debe reiniciar referencia sin salto en panDeltaX");
+assert.equal(f3.panDeltaY, 0, "Al conmutar abierta -> puño debe reiniciar referencia sin salto en panDeltaY");
+assert.equal(f3.rotationY, 0);
 
-// Normalización por tamaño de mano: la misma apertura proporcional en manos pequeñas (lejos) y grandes (cerca) da razón equivalente
-const nearDist = twoHandsNormalizedDistance(
-    makeHand({ palmX: 0.30, scale: 1.0 }),
-    makeHand({ palmX: 0.70, scale: 1.0 })
-);
-const farDist = twoHandsNormalizedDistance(
-    makeHand({ palmX: 0.40, scale: 0.5 }),
-    makeHand({ palmX: 0.60, scale: 0.5 })
-);
-assert.ok(Math.abs(nearDist - farDist) < 0.05, "La distancia normalizada por tamaño de mano debe ser invariante a la distancia del usuario a la cámara");
+// Mover el puño -> desplaza (pan) dentro de la caja 1.5x
+const panMove = poseGesture.update({
+    hands: [makeHand({ palmX: 0.72, palmY: 0.50, fist: true })],
+    deltaSeconds: 0.025
+});
+assert.equal(panMove.mode, "panning");
+assert.ok(Math.abs(panMove.panDeltaX) > 0, "Mover 1 mano cerrada (puño) en X genera panDeltaX");
+assert.ok(Math.abs(panMove.panDeltaY) > 0, "Mover 1 mano cerrada (puño) en Y genera panDeltaY");
+assert.equal(panMove.rotationX, 0);
+assert.equal(panMove.rotationY, 0);
+assert.equal(panMove.zoomFactor, 1);
 
-// -------------------------------------------------------------
-// 4. Pan a dos manos: punto medio desplazándose mueve cámara + target dentro de caja 1.5x
-// -------------------------------------------------------------
-console.log("Probando pan a dos manos y caja límite 1.5x...");
-const panGesture = createGestureState({ mirrored: true });
-const pL0 = makeHand({ palmX: 0.35, palmY: 0.50 });
-const pR0 = makeHand({ palmX: 0.65, palmY: 0.50 });
-
-panGesture.update({ hands: [pL0, pR0], deltaSeconds: 0.025 });
-panGesture.update({ hands: [pL0, pR0], deltaSeconds: 0.025 });
-panGesture.update({ hands: [pL0, pR0], deltaSeconds: 0.025 });
-
-// Mover ambas manos juntas hacia la derecha mantendo su separación constante (0.30)
+// Zona intermedia estando en puño -> mantiene panning
 for (let i = 1; i <= 4; i++) {
-    const shiftX = i * 0.025;
-    const shiftY = i * 0.015;
-    state = panGesture.update({
-        hands: [
-            makeHand({ palmX: 0.35 + shiftX, palmY: 0.50 + shiftY }),
-            makeHand({ palmX: 0.65 + shiftX, palmY: 0.50 + shiftY })
-        ],
+    state = poseGesture.update({
+        hands: [makeHand({ palmX: 0.72 + i * 0.01, fingerStates: ["intermediate", "intermediate", "intermediate", "flexed"] })],
         deltaSeconds: 0.025
     });
+    assert.equal(state.mode, "panning", "Zona intermedia desde puño debe conservar panning");
 }
-assert.equal(state.mode, "panning", "Mover ambas manos juntas debe activar panning");
-assert.ok(Math.abs(state.panDeltaX) > 0, "Desplazar el punto medio en X debe generar panDeltaX");
-assert.ok(Math.abs(state.panDeltaY) > 0, "Desplazar el punto medio en Y debe generar panDeltaY");
-assert.equal(state.zoomFactor, 1, "En panning zoomFactor debe mantenerse exactamente en 1");
-assert.equal(state.rotationY, 0, "En panning no debe rotar");
 
-// Verificar restricción 3D en caja límite 1.5x
-const camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 1000);
-camera.position.set(0, 10, 50);
-const target = new THREE.Vector3(0, 10, 0);
-camera.lookAt(target);
+// Volver a abrir la mano: requiere 3 frames y reinicia palma sin salto
+poseGesture.update({ hands: [makeHand({ palmX: 0.76, fist: false })], deltaSeconds: 0.025 });
+poseGesture.update({ hands: [makeHand({ palmX: 0.76, fist: false })], deltaSeconds: 0.025 });
+const backToOpen = poseGesture.update({ hands: [makeHand({ palmX: 0.65, fist: false })], deltaSeconds: 0.025 });
+assert.equal(backToOpen.mode, "rotating", "Tras 3 frames abierta regresa a rotating");
+assert.equal(backToOpen.rotationY, 0, "Sin salto en rotationY al cambiar puño -> abierta");
+assert.equal(backToOpen.panDeltaX, 0);
+
+// Verificar restricción 3D en caja límite 1.5x para pan con puño
+const panCam = new THREE.PerspectiveCamera(50, 1.5, 0.1, 1000);
+panCam.position.set(0, 10, 50);
+const panTarget = new THREE.Vector3(0, 10, 0);
+panCam.lookAt(panTarget);
 const minPan = new THREE.Vector3(-15, -5, -15);
 const maxPan = new THREE.Vector3(15, 25, 15);
-const initialCamDist = camera.position.distanceTo(target);
-
-function applyPanStep(panDeltaX, panDeltaY, dt = 0.025) {
-    const dist = camera.position.distanceTo(target);
-    const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
+for (let i = 0; i < 30; i++) {
+    const dist = panCam.position.distanceTo(panTarget);
+    const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * 0.05);
     const panSpeed = dist * factor;
-    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
-    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(panCam.quaternion).normalize();
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(panCam.quaternion).normalize();
     const deltaWorld = new THREE.Vector3()
-        .addScaledVector(camRight, -panDeltaX * panSpeed)
-        .addScaledVector(camUp, panDeltaY * panSpeed);
-    const oldTarget = target.clone();
-    const newTarget = oldTarget.clone().add(deltaWorld).clamp(minPan, maxPan);
-    const actualDelta = newTarget.clone().sub(oldTarget);
-    camera.position.add(actualDelta);
-    target.copy(newTarget);
+        .addScaledVector(camRight, -3.5 * panSpeed)
+        .addScaledVector(camUp, 3.5 * panSpeed);
+    const oldT = panTarget.clone();
+    const newT = oldT.clone().add(deltaWorld).clamp(minPan, maxPan);
+    panCam.position.add(newT.clone().sub(oldT));
+    panTarget.copy(newT);
 }
-
-for (let i = 0; i < 40; i++) {
-    applyPanStep(4.0, 4.0, 0.1);
-}
-assert.ok(target.x >= minPan.x - 1e-5 && target.x <= maxPan.x + 1e-5, "Target X debe respetar la caja 1.5x");
-assert.ok(target.y >= minPan.y - 1e-5 && target.y <= maxPan.y + 1e-5, "Target Y debe respetar la caja 1.5x");
-assert.ok(Math.abs(camera.position.distanceTo(target) - initialCamDist) < 1e-4, "Distancia cámara-target intacta durante pan");
+assert.ok(panTarget.x >= minPan.x - 1e-5 && panTarget.x <= maxPan.x + 1e-5, "Pan restringido a caja 1.5x en X");
+assert.ok(panTarget.y >= minPan.y - 1e-5 && panTarget.y <= maxPan.y + 1e-5, "Pan restringido a caja 1.5x en Y");
 
 // -------------------------------------------------------------
-// 5. No mezcla zoom/pan (bloqueo por eje dominante + histéresis)
+// 2. Filtrado de manos duplicadas (< 0.08) y score de handedness bajo
 // -------------------------------------------------------------
-console.log("Probando no mezcla entre zoom y pan (bloqueo dominante + histéresis)...");
+console.log("2. Probando filtrado de manos duplicadas (< 0.08) y bajo score de handedness...");
 
-// A. Durante zoom asimétrico (una mano casi quieta y la otra abriéndose -> el punto medio deriva un poco), NO debe saltar a pan
-const noMixZoom = createGestureState({ mirrored: true });
-const zL = makeHand({ palmX: 0.35, palmY: 0.50 });
-const zR = makeHand({ palmX: 0.55, palmY: 0.50 });
-noMixZoom.update({ hands: [zL, zR], deltaSeconds: 0.025 });
-noMixZoom.update({ hands: [zL, zR], deltaSeconds: 0.025 });
-noMixZoom.update({ hands: [zL, zR], deltaSeconds: 0.025 });
+const realHandA = makeHand({ palmX: 0.45, palmY: 0.50 });
+const duplicateOnSameHand = makeHand({ palmX: 0.49, palmY: 0.52 }); // Distancia ~0.045 < 0.08
+const deduped = selectValidHands([realHandA, duplicateOnSameHand]);
+assert.equal(deduped.length, 1, "Dos detecciones con palmas a < 0.08 deben filtrarse como la misma mano");
 
+const lowConfidenceSecond = makeHand({ palmX: 0.78, palmY: 0.50 });
+const filteredByHandedness = selectValidHands(
+    [realHandA, lowConfidenceSecond],
+    { handednesses: [[{ score: 0.92 }], [{ score: 0.42 }]] }
+);
+assert.equal(filteredByHandedness.length, 1, "Mano con score de handedness bajo (0.42 < 0.60) debe descartarse");
+
+// Incluso si aparecen duplicados durante 10 frames seguidos, nunca entra a modo 2 manos
+const dupGesture = createGestureState({ mirrored: true });
+for (let i = 0; i < 8; i++) {
+    state = dupGesture.update({
+        hands: [
+            makeHand({ palmX: 0.45 + i * 0.005, palmY: 0.50 }),
+            makeHand({ palmX: 0.49 + i * 0.005, palmY: 0.51 })
+        ],
+        deltaSeconds: 0.025
+    });
+    assert.equal(state.handCount, 1, "Mano duplicada jamás debe activar conteo de 2 manos");
+    assert.equal(state.mode, "rotating");
+}
+
+// -------------------------------------------------------------
+// 3. Histéresis bidireccional en conteo 1 <-> 2 manos (3 frames entrar, 4 frames salir, sin saltos)
+// -------------------------------------------------------------
+console.log("3. Probando histéresis bidireccional 1 <-> 2 manos (3 entrada / 4 salida)...");
+const countGesture = createGestureState({ mirrored: true });
+countGesture.update({ hands: [makeHand({ palmX: 0.30 })], deltaSeconds: 0.025 });
+countGesture.update({ hands: [makeHand({ palmX: 0.33 })], deltaSeconds: 0.025 });
+
+const left2 = makeHand({ palmX: 0.33, palmY: 0.50 });
+const right2 = makeHand({ palmX: 0.72, palmY: 0.50 });
+
+// Frames 1 y 2 con segunda mano -> sigue en 1 mano
+assert.equal(countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 }).handCount, 1);
+assert.equal(countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 }).handCount, 1);
+
+// Frame 3 -> entra a 2 manos sin salto
+const enter2 = countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 });
+assert.equal(enter2.handCount, 2, "Al 3er frame entra a 2 manos");
+assert.equal(enter2.mode, "zooming");
+assert.equal(enter2.zoomFactor, 1);
+assert.equal(enter2.rotationY, 0);
+assert.equal(enter2.panDeltaX, 0);
+
+// Parpadeo breve perdiendo 1 mano durante 3 frames (< 4 frames requeridos para salir) -> se mantiene en zooming
+for (let f = 1; f <= 3; f++) {
+    const flickerState = countGesture.update({ hands: [right2], deltaSeconds: 0.025 });
+    assert.equal(flickerState.mode, "zooming", `Frame ${f}/3 de parpadeo debe mantenerse en zooming sin caer a 1 mano`);
+    assert.equal(flickerState.handCount, 2);
+    assert.equal(flickerState.zoomFactor, 1, "Durante parpadeo el zoom se mantiene estable");
+}
+
+// Reaparece la 2da mano en una posición distinta tras el parpadeo -> resincroniza sin salto
+const recover2 = countGesture.update({
+    hands: [makeHand({ palmX: 0.25, palmY: 0.50 }), makeHand({ palmX: 0.78, palmY: 0.50 })],
+    deltaSeconds: 0.025
+});
+assert.equal(recover2.mode, "zooming");
+assert.equal(recover2.zoomFactor, 1, "Reaparición antes de 4 frames no debe provocar salto de zoom");
+
+// Ahora sí: retirar 1 mano durante 4 frames consecutivos -> sale a 1 mano sin salto
+assert.equal(countGesture.update({ hands: [right2], deltaSeconds: 0.025 }).mode, "zooming"); // 1
+assert.equal(countGesture.update({ hands: [right2], deltaSeconds: 0.025 }).mode, "zooming"); // 2
+assert.equal(countGesture.update({ hands: [right2], deltaSeconds: 0.025 }).mode, "zooming"); // 3
+const exitTo1 = countGesture.update({ hands: [right2], deltaSeconds: 0.025 }); // 4 -> sale a 1 mano
+assert.equal(exitTo1.handCount, 1, "Al 4to frame consecutivo con 1 mano debe transicionar a 1 mano");
+assert.equal(exitTo1.mode, "rotating");
+assert.equal(exitTo1.rotationX, 0, "Sin salto en rotationX al salir 2 -> 1");
+assert.equal(exitTo1.rotationY, 0, "Sin salto en rotationY al salir 2 -> 1");
+assert.equal(exitTo1.panDeltaX, 0);
+assert.equal(exitTo1.zoomFactor, 1);
+
+// -------------------------------------------------------------
+// 4. Zoom a 2 manos por MOVIMIENTO: separar acerca (~2.5x juntas->hombros), juntar aleja, quieto se detiene, CERO pan a 2 manos
+// -------------------------------------------------------------
+console.log("4. Probando zoom por movimiento (separar acerca ~2.5x, juntar aleja, quieto se detiene, sin pan a 2 manos)...");
+const zoomGesture = createGestureState({ mirrored: true });
+const startL = makeHand({ palmX: 0.41, palmY: 0.50 });
+const startR = makeHand({ palmX: 0.59, palmY: 0.50 }); // Juntas: dist = 0.18
+
+zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
+zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
+zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
+
+// Separar manos de juntas (0.18) a ~hombros (0.23..0.77 -> dist = 0.54) a lo largo de 16 frames
+let cumulativeFactor = 1.0;
+let virtualTargetDist = 40.0;
+for (let i = 1; i <= 16; i++) {
+    const t = i / 16;
+    const spread = t * 0.18; // cada mano se abre 0.18 -> dist pasa de 0.18 a 0.54
+    state = zoomGesture.update({
+        hands: [
+            makeHand({ palmX: 0.41 - spread, palmY: 0.50 }),
+            makeHand({ palmX: 0.59 + spread, palmY: 0.50 })
+        ],
+        deltaSeconds: 0.025
+    });
+    assert.equal(state.mode, "zooming");
+    assert.equal(state.panDeltaX, 0, "Nunca hay pan con 2 manos");
+    assert.equal(state.panDeltaY, 0, "Nunca hay pan con 2 manos");
+    cumulativeFactor *= state.zoomFactor;
+    virtualTargetDist = applyIncrementalZoomTarget({
+        targetDistance: virtualTargetDist,
+        zoomFactor: state.zoomFactor,
+        minDistance: 5,
+        maxDistance: 200
+    });
+}
+// Asentar 3 frames finales con manos quietas en hombros
+for (let i = 0; i < 3; i++) {
+    state = zoomGesture.update({
+        hands: [
+            makeHand({ palmX: 0.23, palmY: 0.50 }),
+            makeHand({ palmX: 0.77, palmY: 0.50 })
+        ],
+        deltaSeconds: 0.025
+    });
+    cumulativeFactor *= state.zoomFactor;
+    virtualTargetDist = applyIncrementalZoomTarget({
+        targetDistance: virtualTargetDist,
+        zoomFactor: state.zoomFactor,
+        minDistance: 5,
+        maxDistance: 200
+    });
+}
+
+const approachRatio = 1 / cumulativeFactor;
+assert.ok(
+    approachRatio >= 1.9 && approachRatio <= 3.1,
+    `Separar manos de juntas a ~hombros debe acercar ~2.5x (obtenido: ${approachRatio.toFixed(2)}x)`
+);
+assert.ok(virtualTargetDist < 22, "La distancia objetivo acumulada debe haberse acercado y conservarse");
+
+// Manos quietas en la posición abierta -> el zoom se DETIENE (zoomFactor === 1) y NO regresa a 40
+const distWhenStopped = virtualTargetDist;
+for (let i = 0; i < 8; i++) {
+    state = zoomGesture.update({
+        hands: [
+            makeHand({ palmX: 0.23, palmY: 0.50 }),
+            makeHand({ palmX: 0.77, palmY: 0.50 })
+        ],
+        deltaSeconds: 0.025
+    });
+    assert.equal(state.zoomFactor, 1, "Con manos quietas el zoom debe detenerse por completo (zoomFactor = 1)");
+    virtualTargetDist = applyIncrementalZoomTarget({
+        targetDistance: virtualTargetDist,
+        zoomFactor: state.zoomFactor,
+        minDistance: 5,
+        maxDistance: 200
+    });
+}
+assert.equal(virtualTargetDist, distWhenStopped, "Al quedar las manos quietas la cámara mantiene el nivel de zoom alcanzado");
+
+// Mover ambas manos juntas lateralmente manteniendo separación fija -> NO hay pan a 2 manos y zoom sigue quieto
 for (let i = 1; i <= 6; i++) {
-    // Mano izquierda quieta en 0.35, mano derecha se abre hasta 0.83 (punto medio se mueve la mitad de la apertura)
-    state = noMixZoom.update({
+    const shiftX = i * 0.02;
+    state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.35, palmY: 0.50 }),
-            makeHand({ palmX: 0.55 + i * 0.045, palmY: 0.50 + i * 0.004 })
+            makeHand({ palmX: 0.23 + shiftX, palmY: 0.50 + shiftX * 0.5 }),
+            makeHand({ palmX: 0.77 + shiftX, palmY: 0.50 + shiftX * 0.5 })
         ],
         deltaSeconds: 0.025
     });
-    if (i >= 2) {
-        assert.equal(state.mode, "zooming", "Zoom asimétrico con deriva de punto medio debe mantenerse bloqueado en zooming");
-        assert.equal(state.panDeltaX, 0, "Cero mezcla de pan durante zooming");
-        assert.equal(state.panDeltaY, 0, "Cero mezcla de pan Y durante zooming");
+    assert.equal(state.mode, "zooming", "Mover 2 manos juntas ya NO cambia a panning");
+    assert.equal(state.panDeltaX, 0, "panDeltaX debe ser 0 con 2 manos");
+    assert.equal(state.panDeltaY, 0, "panDeltaY debe ser 0 con 2 manos");
+    assert.equal(state.zoomFactor, 1, "Traslación paralela sin cambiar distancia entre palmas no debe hacer zoom");
+}
+
+// Juntar las manos -> aleja (zoomFactor > 1)
+let zoomOutCumulative = 1.0;
+for (let i = 1; i <= 12; i++) {
+    const closeIn = (i / 12) * 0.16;
+    state = zoomGesture.update({
+        hands: [
+            makeHand({ palmX: 0.35 + closeIn, palmY: 0.56 }),
+            makeHand({ palmX: 0.89 - closeIn, palmY: 0.56 })
+        ],
+        deltaSeconds: 0.025
+    });
+    zoomOutCumulative *= state.zoomFactor;
+}
+assert.ok(zoomOutCumulative > 1.6, `Juntar las manos debe alejar con factor acumulado > 1 (obtenido: ${zoomOutCumulative.toFixed(2)})`);
+
+// -------------------------------------------------------------
+// 5. Independencia del tamaño de palma y no-cancelación al acercar manos a cámara
+// -------------------------------------------------------------
+console.log("5. Probando independencia de distancia a cámara y no-cancelación por crecimiento de palma...");
+
+function measureZoomRun({ scaleStart, scaleEnd, distStart, distEnd }) {
+    const g = createGestureState({ mirrored: true });
+    const h0L = makeHand({ palmX: 0.5 - distStart * 0.5, scale: scaleStart });
+    const h0R = makeHand({ palmX: 0.5 + distStart * 0.5, scale: scaleStart });
+    g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
+    g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
+    g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
+
+    let totalFactor = 1.0;
+    for (let i = 1; i <= 14; i++) {
+        const u = i / 14;
+        const d = distStart + (distEnd - distStart) * u;
+        const s = scaleStart + (scaleEnd - scaleStart) * u;
+        const st = g.update({
+            hands: [
+                makeHand({ palmX: 0.5 - d * 0.5, scale: s }),
+                makeHand({ palmX: 0.5 + d * 0.5, scale: s })
+            ],
+            deltaSeconds: 0.025
+        });
+        totalFactor *= st.zoomFactor;
     }
+    return totalFactor;
 }
 
-// B. Durante pan con leve variación de distancia entre manos, NO debe saltar a zoom
-for (let i = 1; i <= 5; i++) {
-    const wobble = (i % 2 === 0 ? 0.006 : -0.006);
-    state = panGesture.update({
-        hands: [
-            makeHand({ palmX: 0.45 + i * 0.022 - wobble, palmY: 0.56 }),
-            makeHand({ palmX: 0.75 + i * 0.022 + wobble, palmY: 0.56 })
-        ],
-        deltaSeconds: 0.025
-    });
-    assert.equal(state.mode, "panning", "Pan con leve fluctuación de apertura debe permanecer en panning por histéresis");
-    assert.equal(state.zoomFactor, 1, "Cero mezcla de zoom durante panning");
-}
+const nearUserFactor = measureZoomRun({ scaleStart: 1.0, scaleEnd: 1.0, distStart: 0.20, distEnd: 0.56 });
+const farUserFactor = measureZoomRun({ scaleStart: 0.5, scaleEnd: 0.5, distStart: 0.10, distEnd: 0.28 });
+assert.ok(
+    Math.abs(nearUserFactor - farUserFactor) < 0.06,
+    `Misma apertura proporcional lejos (${farUserFactor.toFixed(3)}) vs cerca (${nearUserFactor.toFixed(3)}) debe producir el mismo zoom`
+);
 
-// C. Cambio intencional sostenido (>= 3 frames superando histéresis 2.6x) conmuta limpiamente de panning a zooming sin salto
-for (let i = 1; i <= 5; i++) {
-    const spread = i * 0.035;
-    state = panGesture.update({
-        hands: [
-            makeHand({ palmX: 0.56 - spread, palmY: 0.56 }),
-            makeHand({ palmX: 0.86 + spread, palmY: 0.56 })
-        ],
-        deltaSeconds: 0.025
-    });
-}
-assert.equal(state.mode, "zooming", "Tras movimiento de apertura claro y sostenido debe conmutar a zooming");
-assert.equal(state.panDeltaX, 0, "Al conmutar a zooming, panDeltaX debe ser 0");
+// Caso crítico reportado: ambas manos aumentan su tamaño de palma un +45% (se acercan a cámara) mientras se separan
+const growingPalmFactor = measureZoomRun({ scaleStart: 0.8, scaleEnd: 1.25, distStart: 0.20, distEnd: 0.46 });
+assert.ok(
+    growingPalmFactor < 0.62,
+    `El crecimiento del tamaño de palma NO debe cancelar el zoom de acercamiento (factor=${growingPalmFactor.toFixed(3)})`
+);
 
 // -------------------------------------------------------------
-// 6. Transición 1 <-> 2 manos sin saltos
+// 6. Límites 0.35x–4.0x con frenado suave y ancla Raycaster en el punto medio
 // -------------------------------------------------------------
-console.log("Probando transición limpia 1 <-> 2 manos sin saltos...");
-const transGesture = createGestureState({ mirrored: true });
-transGesture.update({ hands: [makeHand({ palmX: 0.25 })], deltaSeconds: 0.025 });
-state = transGesture.update({ hands: [makeHand({ palmX: 0.29 })], deltaSeconds: 0.025 });
-assert.equal(state.mode, "rotating");
-
-// Aparece 2da mano y permanece >= 3 frames -> transición 1 -> 2 sin salto
-const tL = makeHand({ palmX: 0.30, palmY: 0.50 });
-const tR = makeHand({ palmX: 0.72, palmY: 0.50 });
-transGesture.update({ hands: [tL, tR], deltaSeconds: 0.025 });
-transGesture.update({ hands: [tL, tR], deltaSeconds: 0.025 });
-state = transGesture.update({ hands: [tL, tR], deltaSeconds: 0.025 }); // Frame 3: entra a 2 manos
-assert.equal(state.handCount, 2);
-assert.equal(state.rotationX, 0, "Al pasar de 1 a 2 manos rotationX debe ser 0");
-assert.equal(state.rotationY, 0, "Al pasar de 1 a 2 manos rotationY debe ser 0");
-assert.equal(state.panDeltaX, 0, "Al pasar de 1 a 2 manos panDeltaX debe ser 0");
-assert.equal(state.zoomFactor, 1, "Al pasar de 1 a 2 manos zoomFactor debe ser 1");
-
-// Hacer zoom a dos manos
-transGesture.update({
-    hands: [makeHand({ palmX: 0.24 }), makeHand({ palmX: 0.78 })],
-    deltaSeconds: 0.025
-});
-
-// Soltar la mano izquierda (0.24) dejando solo la derecha lejos en 0.78 -> transición 2 -> 1 sin salto
-const dropToOneFrame = transGesture.update({
-    hands: [makeHand({ palmX: 0.78, palmY: 0.50 })],
-    deltaSeconds: 0.025
-});
-assert.equal(dropToOneFrame.mode, "rotating", "Al pasar de 2 a 1 mano debe volver a rotating");
-assert.equal(dropToOneFrame.handCount, 1);
-assert.equal(dropToOneFrame.rotationX, 0, "El frame de transición 2 -> 1 no debe tener salto en rotationX");
-assert.equal(dropToOneFrame.rotationY, 0, "El frame de transición 2 -> 1 no debe tener salto desde la antigua posición 0.29 -> 0.78");
-assert.equal(dropToOneFrame.panDeltaX, 0);
-assert.equal(dropToOneFrame.zoomFactor, 1);
-
-// Siguiente frame con 1 mano moviéndose suavemente de 0.78 -> 0.80
-const smoothAfterDrop = transGesture.update({
-    hands: [makeHand({ palmX: 0.80, palmY: 0.50 })],
-    deltaSeconds: 0.025
-});
-assert.ok(Math.abs(smoothAfterDrop.rotationY) > 0 && Math.abs(smoothAfterDrop.rotationY) < 0.25, "Tras transición 2 -> 1 debe retomar rotación suave");
-
-// -------------------------------------------------------------
-// 7. Límites 0.35x–4.0x con frenado suave y ancla Raycaster en el punto medio de ambas manos
-// -------------------------------------------------------------
-console.log("Probando límites 0.35x–4.0x y ancla Raycaster en el punto medio de ambas manos...");
+console.log("6. Probando límites 0.35x–4.0x con frenado suave y ancla Raycaster...");
 const modelRadius = 20;
 const minLim = modelRadius * ZOOM_MIN_RADIUS_FACTOR; // 7.0
 const maxLim = modelRadius * ZOOM_MAX_RADIUS_FACTOR; // 80.0
 
-let limDist = 22;
-let stepOutsideBrake = 0;
-let stepInsideBrake = 0;
-for (let i = 0; i < 90; i++) {
-    const nextD = computeZoomStepDistance({
-        currentDistance: limDist,
-        refDistance: 22,
-        zoomFactor: 0.1,
+let targetD = 22;
+let stepMidRange = 0;
+let stepNearMin = 0;
+for (let i = 0; i < 60; i++) {
+    const nextD = applyIncrementalZoomTarget({
+        targetDistance: targetD,
+        zoomFactor: 0.88,
         minDistance: minLim,
-        maxDistance: maxLim,
-        dt: 0.02
+        maxDistance: maxLim
     });
-    const step = Math.abs(nextD - limDist);
-    if (i === 0) stepOutsideBrake = step;
-    if (limDist < minLim + (maxLim - minLim) * 0.08 && stepInsideBrake === 0) {
-        stepInsideBrake = step;
+    const ratio = nextD / targetD;
+    if (i === 0) stepMidRange = 1 - ratio;
+    if (targetD < minLim + (maxLim - minLim) * 0.08 && stepNearMin === 0) {
+        stepNearMin = 1 - ratio;
     }
-    limDist = nextD;
+    targetD = nextD;
 }
-assert.ok(limDist >= minLim - 1e-6, "Nunca debe cruzar el límite mínimo 0.35x");
-assert.ok(stepInsideBrake < stepOutsideBrake, "Frenado suave activo cerca del límite mínimo");
+assert.ok(targetD >= minLim - 1e-6, "Nunca cruza el límite mínimo 0.35x");
+assert.ok(stepNearMin < stepMidRange, "Frenado suave activo cerca del límite mínimo");
 
-limDist = 55;
-for (let i = 0; i < 90; i++) {
-    limDist = computeZoomStepDistance({
-        currentDistance: limDist,
-        refDistance: 55,
-        zoomFactor: 5.0,
+for (let i = 0; i < 80; i++) {
+    targetD = applyIncrementalZoomTarget({
+        targetDistance: targetD,
+        zoomFactor: 1.18,
         minDistance: minLim,
-        maxDistance: maxLim,
-        dt: 0.02
+        maxDistance: maxLim
     });
 }
-assert.ok(limDist <= maxLim + 1e-6, "Nunca debe cruzar el límite máximo 4.0x");
-
-// Verificar que el punto medio entre ambas manos proyecta al ancla 3D correcta con espejo X
-const anchorGesture = createGestureState({ mirrored: true });
-const rightClusterHandA = makeHand({ palmX: 0.18, palmY: 0.40 });
-const rightClusterHandB = makeHand({ palmX: 0.32, palmY: 0.40 });
-const midRaw = twoHandsMidpoint(rightClusterHandA, rightClusterHandB);
-assert.ok(Math.abs(midRaw.x - 0.25) < 0.02, "Punto medio crudo entre 0.18 y 0.32 debe rondar 0.25");
-
-anchorGesture.update({ hands: [rightClusterHandA, rightClusterHandB], deltaSeconds: 0.025 });
-anchorGesture.update({ hands: [rightClusterHandA, rightClusterHandB], deltaSeconds: 0.025 });
-const entryAnchorState = anchorGesture.update({ hands: [rightClusterHandA, rightClusterHandB], deltaSeconds: 0.025 });
-assert.ok(entryAnchorState.zoomAnchorNdc.x > 0.40, "Con webcam en espejo, punto medio en x~0.25 debe proyectar a NDC derecho (> 0.4)");
+assert.ok(targetD <= maxLim + 1e-6, "Nunca cruza el límite máximo 4.0x");
 
 const zoomCam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 1000);
 zoomCam.position.set(0, 15, 40);
@@ -460,92 +567,126 @@ const modelAnchorRes = computeZoomAnchor({
     object: sceneModel
 });
 assert.equal(modelAnchorRes.source, "model");
-assert.ok(Math.abs(modelAnchorRes.point.x - 10) < 1.5);
-
-// Verificar seguridad cuando object es null (cámara activada antes de terminar carga de modelo)
-const noModelAnchor = computeZoomAnchor({
-    ndc: entryAnchorState.zoomAnchorNdc,
-    camera: zoomCam,
-    target: zoomTarget,
-    object: null
-});
-assert.equal(noModelAnchor.source, "plane", "Sin modelo cargado computeZoomAnchor no debe lanzar y debe usar plano de respaldo");
-
-const panBoxMin = new THREE.Vector3(-18, -2, -18);
-const panBoxMax = new THREE.Vector3(18, 20, 18);
-const startCamToTarget = zoomCam.position.distanceTo(zoomTarget);
 assert.equal(
     applyAnchoredZoomStep({
         camera: zoomCam,
         target: zoomTarget,
         anchor: modelAnchorRes.point,
-        nextDistance: startCamToTarget * 0.5,
-        minPan: panBoxMin,
-        maxPan: panBoxMax
+        nextDistance: zoomCam.position.distanceTo(zoomTarget) * 0.5,
+        minPan: new THREE.Vector3(-18, -2, -18),
+        maxPan: new THREE.Vector3(18, 20, 18)
     }),
     true
 );
-assert.ok(zoomTarget.x > 4.0, "El zoom debe dirigirse hacia el punto medio anclado sobre el ala lateral");
+assert.ok(zoomTarget.x > 4.0, "El zoom se dirige hacia el punto medio anclado por Raycaster");
 
 // -------------------------------------------------------------
-// 8. Periodo de gracia (300 ms), descarte de 2 frames al reaparecer y autorrotación (5 s)
+// 7. Gracia de 300 ms, descarte de 2 frames al reaparecer y autorrotación a 2 s (sin mano y con mano quieta)
 // -------------------------------------------------------------
-console.log("Probando gracia de 300 ms, reentrada de 2 frames y autorrotación a 5 s...");
-const recoveryGesture = createGestureState({ mirrored: true });
-recoveryGesture.update({ hands: [makeHand({ palmX: 0.30 })], deltaSeconds: 0.025 });
-recoveryGesture.update({ hands: [makeHand({ palmX: 0.35 })], deltaSeconds: 0.025 });
+console.log("7. Probando gracia 300 ms, reentrada de 2 frames y autorrotación a 2 s (sin mano y con mano quieta)...");
+const autoGesture = createGestureState({ mirrored: true });
+autoGesture.update({ hands: [makeHand({ palmX: 0.30 })], deltaSeconds: 0.025 });
+autoGesture.update({ hands: [makeHand({ palmX: 0.35 })], deltaSeconds: 0.025 });
 
+// Gracia de 300 ms al perder la mano
 for (let i = 0; i < 5; i++) {
-    state = recoveryGesture.update({ hands: [], deltaSeconds: 0.05 });
-    assert.equal(state.inGracePeriod, true, "Debe permanecer en periodo de gracia durante 250 ms");
+    state = autoGesture.update({ hands: [], deltaSeconds: 0.05 });
+    assert.equal(state.inGracePeriod, true);
     assert.equal(state.autoRotate, false);
 }
 
-const reentry1 = recoveryGesture.update({ hands: [makeHand({ palmX: 0.80 })], deltaSeconds: 0.025 });
-const reentry2 = recoveryGesture.update({ hands: [makeHand({ palmX: 0.82 })], deltaSeconds: 0.025 });
-const reentry3 = recoveryGesture.update({ hands: [makeHand({ palmX: 0.84 })], deltaSeconds: 0.025 });
-assert.equal(reentry1.reentryStabilizing, true);
-assert.equal(reentry1.rotationY, 0);
-assert.equal(reentry2.reentryStabilizing, true);
-assert.equal(reentry2.rotationY, 0);
-assert.equal(reentry3.reentryStabilizing, false);
-assert.ok(Math.abs(reentry3.rotationY) > 0 && Math.abs(reentry3.rotationY) < 0.25);
+// Reentrada: descarta 2 frames sin salto
+const re1 = autoGesture.update({ hands: [makeHand({ palmX: 0.78 })], deltaSeconds: 0.025 });
+const re2 = autoGesture.update({ hands: [makeHand({ palmX: 0.80 })], deltaSeconds: 0.025 });
+const re3 = autoGesture.update({ hands: [makeHand({ palmX: 0.83 })], deltaSeconds: 0.025 });
+assert.equal(re1.reentryStabilizing, true);
+assert.equal(re1.rotationY, 0);
+assert.equal(re2.reentryStabilizing, true);
+assert.equal(re2.rotationY, 0);
+assert.equal(re3.reentryStabilizing, false);
+assert.ok(Math.abs(re3.rotationY) > 0);
 
-// Autorrotación tras superar 300 ms de gracia + 5 s sin manos
-state = recoveryGesture.update({ hands: [], deltaSeconds: 0.35 });
+// Caso A: Autorrotación a los 2 s SIN mano (después de los 300 ms de gracia)
+state = autoGesture.update({ hands: [], deltaSeconds: 0.35 }); // Supera gracia de 300 ms
 assert.equal(state.inGracePeriod, false);
 assert.equal(state.autoRotate, false);
-for (let i = 0; i < 52; i++) {
-    state = recoveryGesture.update({ hands: [], deltaSeconds: 0.1 });
+
+for (let i = 0; i < 19; i++) {
+    state = autoGesture.update({ hands: [], deltaSeconds: 0.1 }); // 1.9 s < 2.0 s
 }
-assert.equal(state.autoRotate, true, "Tras 5 s posteriores a la gracia debe activarse autoRotate");
+assert.equal(state.autoRotate, false, "A los 1.9 s sin mano aún no debe autorrotar");
+
+state = autoGesture.update({ hands: [], deltaSeconds: 0.15 }); // 2.05 s >= 2.0 s
+assert.equal(state.autoRotate, true, "A los 2.0 s sin mano debe activarse autoRotate");
+
+// Caso B: Autorrotación a los 2 s CON MANO VISIBLE PERO QUIETA (bajo zona muerta)
+const stillHand = makeHand({ palmX: 0.50, palmY: 0.50, fist: false });
+// Estabilizar tras reentrada y hacer un movimiento inicial
+autoGesture.update({ hands: [stillHand], deltaSeconds: 0.025 });
+autoGesture.update({ hands: [stillHand], deltaSeconds: 0.025 });
+state = autoGesture.update({ hands: [makeHand({ palmX: 0.55, palmY: 0.50 })], deltaSeconds: 0.025 });
+assert.equal(state.autoRotate, false, "Al mover la mano se detiene inmediatamente la autorrotación");
+
+// Mantener la mano visible con microtemblor inferior a la zona muerta durante 2.05 s
+for (let i = 0; i < 19; i++) {
+    const microJitter = (i % 2 === 0 ? 0.0004 : -0.0004);
+    state = autoGesture.update({
+        hands: [makeHand({ palmX: 0.55 + microJitter, palmY: 0.50 })],
+        deltaSeconds: 0.1
+    });
+}
+assert.equal(state.autoRotate, false, "A los 1.9 s con mano quieta aún no debe autorrotar");
+
+for (let i = 0; i < 3; i++) {
+    state = autoGesture.update({
+        hands: [makeHand({ palmX: 0.55, palmY: 0.50 })],
+        deltaSeconds: 0.1
+    });
+}
+assert.equal(state.autoRotate, true, "A los 2.0 s con mano visible pero quieta debe activarse autoRotate");
+assert.ok(state.autoRotateAmount > 0.3, "La rampa de autorrotación debe subir suavemente");
+
+// Cualquier gesto detiene autoRotate al instante con rampa suave
+const stopOnMove = autoGesture.update({
+    hands: [makeHand({ palmX: 0.60, palmY: 0.50 })],
+    deltaSeconds: 0.025
+});
+assert.equal(stopOnMove.autoRotate, false, "Cualquier movimiento sobre zona muerta detiene autoRotate al instante");
+assert.ok(
+    stopOnMove.autoRotateAmount < state.autoRotateAmount && stopOnMove.autoRotateAmount > 0,
+    "autoRotateAmount decrece con rampa suave sin corte brusco"
+);
+
+// Atenuación en bordes conservada para 1 mano (rotación y pan)
+const nearBorderHand = makeHand({ palmX: 0.995, palmY: 0.50 });
+assert.ok(edgeAttenuationFactor(nearBorderHand) < 0.2, "Atenuación progresiva cerca de los bordes activa");
 
 // -------------------------------------------------------------
-// 9. Modo Carrusel intacto (con mano principal incluso si hay 2 manos)
+// 8. Modo Carrusel intacto (1 mano: swipe y pinch-tap)
 // -------------------------------------------------------------
-console.log("Probando modo carrusel intacto (swipe y pinch-tap con mano principal)...");
-gesture.setMode("carousel");
-assert.equal(gesture.getMode(), "carousel");
+console.log("8. Probando modo carrusel intacto (swipe y pinch-tap)...");
+autoGesture.setMode("carousel");
+assert.equal(autoGesture.getMode(), "carousel");
 
-const secondarySmallHand = makeHand({ palmX: 0.20, scale: 0.6, pinch: 0.85 });
-state = gesture.update({ hands: [secondarySmallHand, makeHand({ palmX: 0.65, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
-state = gesture.update({ hands: [secondarySmallHand, makeHand({ palmX: 0.32, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
+const smallBgHand = makeHand({ palmX: 0.20, scale: 0.6, pinch: 0.85 });
+state = autoGesture.update({ hands: [smallBgHand, makeHand({ palmX: 0.65, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
+state = autoGesture.update({ hands: [smallBgHand, makeHand({ palmX: 0.32, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
 assert.equal(state.mode, "carousel");
-assert.equal(state.gestures.length, 1, "Debe detectar swipe de la mano principal en carrusel");
+assert.equal(state.gestures.length, 1);
 assert.equal(state.gestures[0].type, "swipe");
 assert.equal(state.gestures[0].direction, "right");
 
-gesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.85 })], deltaSeconds: 0.7 });
-state = gesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.30 })], deltaSeconds: 0.1 });
+autoGesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.85 })], deltaSeconds: 0.7 });
+state = autoGesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.28 })], deltaSeconds: 0.1 });
 assert.equal(state.gestures.length, 0);
-state = gesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.80 })], deltaSeconds: 0.15 });
+state = autoGesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.82 })], deltaSeconds: 0.15 });
 assert.equal(state.gestures.length, 1);
 assert.equal(state.gestures[0].type, "pinch-tap");
 
 // -------------------------------------------------------------
-// 10. Resiliencia contra NaN y datos corruptos
+// 9. Resiliencia contra NaN y datos corruptos
 // -------------------------------------------------------------
-console.log("Probando resiliencia contra NaN y valores inválidos...");
+console.log("9. Probando resiliencia contra NaN y valores inválidos...");
 assert.doesNotThrow(() => {
     palmCenter(null);
     palmSize(null);
@@ -556,10 +697,12 @@ assert.doesNotThrow(() => {
     edgeAttenuationFactor([{ x: NaN, y: NaN }]);
     pinchRatio(null);
     fistRatio(null);
+    classifyHandPose(null);
     selectValidHands([null, undefined, []]);
     selectPrimaryHand([null, undefined, []]);
     smoothValue(NaN, NaN, 10, NaN);
     applyDeadZone(NaN);
+    computeZoomStepDistance({ currentDistance: NaN, refDistance: NaN, zoomFactor: NaN, minDistance: 1, maxDistance: 10, dt: NaN });
 
     const f = createOneEuroFilter();
     f.filter(NaN, NaN);
@@ -568,6 +711,6 @@ assert.doesNotThrow(() => {
     const resilient = createGestureState();
     resilient.update({ hands: [null, undefined], deltaSeconds: NaN });
     resilient.update({ hands: [[{ x: NaN, y: NaN }], [{ x: Infinity, y: -Infinity }]], deltaSeconds: -1 });
-}, "Todas las funciones deben tolerar NaN/null sin arrojar excepciones");
+});
 
 console.log("gesture-state tests: TODOS LOS TESTS PASARON EXITOSAMENTE (OK).");

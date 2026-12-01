@@ -7,8 +7,20 @@ import {
     normalizeModelRegistry
 } from "./model-selector.js";
 import * as modelLoader from "./model-loader.js";
+import * as gestureStateModule from "./gesture-state.js";
 import { createAsciiBackground } from "./ascii-fx.js";
 import { initUI } from "./ui.js";
+
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(["fbx", "glb", "gltf"]);
+const LARGE_UPLOAD_WARNING_BYTES = 150 * 1024 * 1024; // 150 MB
+
+function getAutoRotateSettings() {
+    const gs = gestureStateModule.GESTURE_SETTINGS || {};
+    const delayMs = Number.isFinite(gs.AUTO_ROTATE_DELAY_MS) ? gs.AUTO_ROTATE_DELAY_MS : 2000;
+    const speed = Number.isFinite(gs.AUTO_ROTATE_SPEED) ? gs.AUTO_ROTATE_SPEED : 0.6;
+    const ramp = Number.isFinite(gs.AUTO_ROTATE_RAMP) ? gs.AUTO_ROTATE_RAMP : 2.5;
+    return { delayMs, speed, ramp };
+}
 
 // Estado global de la aplicación
 let scene = null;
@@ -24,10 +36,18 @@ let asciiBg = null;
 let modelRegistry = [];
 const modelRegistryMap = new Map();
 
+// Modelos subidos temporalmente en esta sesión (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
+const sessionUploads = [];
+let sessionUploadCounter = 0;
+
 let activeModel = null;
 let activeModelKey = null;
 let currentLoadRequestId = 0;
+let isLoadingModel = false;
+let isDraggingFile = false;
 let isUserInteracting = false;
+let lastUserInteractionTime = performance.now();
+let idleAutoRotateAmount = 0;
 let isPageVisible = !document.hidden;
 let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
@@ -118,6 +138,57 @@ function syncRegistryCache(list) {
 }
 
 /**
+ * Detiene al instante la rotación automática sin cámara y reinicia el temporizador de 2 s.
+ * Solo actúa sobre OrbitControls cuando el controlador de manos NO está corriendo.
+ */
+function stopIdleAutoRotateAndResetTimer() {
+    lastUserInteractionTime = performance.now();
+    idleAutoRotateAmount = 0;
+    const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
+    if (!handRunning && cameraControls?.controls) {
+        cameraControls.controls.autoRotate = false;
+        cameraControls.controls.autoRotateSpeed = 0;
+    }
+}
+
+function normalizeProgressValue(eventOrNumber) {
+    if (typeof eventOrNumber === "number") {
+        if (!Number.isFinite(eventOrNumber)) return NaN;
+        if (eventOrNumber > 1 && eventOrNumber <= 100) {
+            return Math.max(0, Math.min(1, eventOrNumber / 100));
+        }
+        return Math.max(0, Math.min(1, eventOrNumber));
+    }
+    if (eventOrNumber && typeof eventOrNumber === "object") {
+        if (typeof eventOrNumber.progress === "number" && Number.isFinite(eventOrNumber.progress)) {
+            return Math.max(0, Math.min(1, eventOrNumber.progress));
+        }
+        if (typeof eventOrNumber.ratio === "number" && Number.isFinite(eventOrNumber.ratio)) {
+            return Math.max(0, Math.min(1, eventOrNumber.ratio));
+        }
+        if (eventOrNumber.lengthComputable && eventOrNumber.total > 0) {
+            return Math.max(0, Math.min(1, eventOrNumber.loaded / eventOrNumber.total));
+        }
+        if (eventOrNumber.total > 0 && eventOrNumber.loaded >= 0) {
+            return Math.max(0, Math.min(1, eventOrNumber.loaded / eventOrNumber.total));
+        }
+        if (eventOrNumber.loaded > 0) {
+            return Math.min(eventOrNumber.loaded / (100 * 1024 * 1024), 0.95);
+        }
+    }
+    return NaN;
+}
+
+function extractFileExtension(fileName) {
+    const match = /\.([a-z0-9]+)$/i.exec(String(fileName || "").trim());
+    return match ? match[1].toLowerCase() : "";
+}
+
+function stripFileExtension(fileName) {
+    return String(fileName || "").replace(/\.[a-z0-9]+$/i, "").trim();
+}
+
+/**
  * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
  * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
  */
@@ -142,7 +213,6 @@ async function loadModelWithFallback(key, { onProgress } = {}) {
 
     const hasLoaderRegistry = typeof Reflect.get(modelLoader, "getModelRegistry") === "function";
 
-    // Si la clave no está en el caché inicial, refrescar el registro por si cambió modelos.json
     let entry = modelRegistryMap.get(key) || null;
     let didForceReload = false;
     if (!entry) {
@@ -153,11 +223,10 @@ async function loadModelWithFallback(key, { onProgress } = {}) {
             entry = modelRegistryMap.get(key) || null;
             didForceReload = true;
         } catch {
-            // Si no se pudo refrescar, continuar con los datos disponibles
+            // Continuar con los datos disponibles
         }
     }
 
-    // Cuando model-loader.js exporta getModelRegistry(), delegar la resolución directamente a AG-01
     if (hasLoaderRegistry) {
         return await loaderFn(key, {
             onProgress,
@@ -183,41 +252,28 @@ async function loadModelWithFallback(key, { onProgress } = {}) {
     }
 
     const overrideArg = Object.keys(configOverride).length > 0 ? configOverride : undefined;
+    return await loaderFn(key, { onProgress, configOverride: overrideArg });
+}
 
-    try {
-        return await loaderFn(key, { onProgress, configOverride: overrideArg });
-    } catch (error) {
-        // Respaldo transitorio únicamente mientras model-loader.js aún no exporte getModelRegistry()
-        const hasLoaderRegistry = typeof Reflect.get(modelLoader, "getModelRegistry") === "function";
-        const isUnknownLegacyKey = /Clave de modelo desconocida/i.test(error?.message || "");
-        if (!hasLoaderRegistry && isUnknownLegacyKey && entry && (glbSource || fbxSource)) {
-            const templateKeys = Object.keys(modelLoader.MODEL_CONFIGS || {});
-            const templateKey = templateKeys[0];
-            if (templateKey) {
-                const strictOverride = {
-                    glbPath: glbSource ? resolveModelUrl(glbSource) : null,
-                    fbxPath: fbxSource ? resolveModelUrl(fbxSource) : null,
-                    path: fbxSource ? resolveModelUrl(fbxSource) : null,
-                    ...(entry.upAxis === "y" || entry.upAxis === "z"
-                        ? {
-                            rotationOffset: entry.upAxis === "z"
-                                ? { x: -Math.PI / 2, y: 0, z: 0 }
-                                : { x: 0, y: 0, z: 0 }
-                        }
-                        : {})
-                };
-                const fallbackResult = await loaderFn(templateKey, {
-                    onProgress,
-                    configOverride: strictOverride
-                });
-                if (fallbackResult?.model) {
-                    fallbackResult.model.userData.modelKey = key;
-                }
-                return fallbackResult;
-            }
-        }
-        throw error;
+function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}) {
+    if (activeModel && activeModel !== nextObject3d) {
+        scene.remove(activeModel);
+        disposeModelSafe(activeModel);
+        activeModel = null;
     }
+
+    activeModel = nextObject3d;
+    activeModelKey = nextKey;
+    scene.add(activeModel);
+
+    // Sincronizar límites de gestos, encuadrar cámara y recalcular límites de zoom/pan según tamaño
+    handController?.setObject?.(activeModel);
+    if (cameraControls) {
+        cameraControls.fitToObject(activeModel);
+    }
+
+    stopIdleAutoRotateAndResetTimer();
+    ui?.setActiveModel?.(nextKey, { sessionLabel });
 }
 
 async function switchModel(key) {
@@ -234,57 +290,39 @@ async function switchModel(key) {
     const targetLabel = targetEntry?.nombre || key;
 
     const requestId = ++currentLoadRequestId;
-    ui?.setLoading?.(0);
+    isLoadingModel = true;
+    stopIdleAutoRotateAndResetTimer();
+    ui?.setLoading?.(0, "CARGANDO MODELO 3D");
 
     try {
         const result = await loadModelWithFallback(key, {
             onProgress: (event) => {
                 if (requestId !== currentLoadRequestId) return;
-                // Usar NaN (indeterminado) cuando aún no hay total computable para no cerrar loadingPanel prematuramente
-                let progress = NaN;
-                if (event.lengthComputable && event.total > 0) {
-                    progress = event.loaded / event.total;
-                } else if (event.loaded > 0) {
-                    progress = Math.min(event.loaded / (100 * 1024 * 1024), 0.95);
-                }
-                ui?.setLoading?.(progress);
+                ui?.setLoading?.(normalizeProgressValue(event), "CARGANDO MODELO 3D");
             }
         });
 
-        // Descartar si mientras cargaba se solicitó otro modelo
         if (requestId !== currentLoadRequestId) {
-            disposeModelSafe(result?.model);
+            disposeModelSafe(result?.model || result?.object3d);
             return;
         }
 
-        if (activeModel) {
-            scene.remove(activeModel);
-            disposeModelSafe(activeModel);
-            activeModel = null;
-        }
-
-        activeModel = result.model;
-        activeModelKey = key;
-        scene.add(activeModel);
-
-        handController?.setObject?.(activeModel);
-
-        if (cameraControls) {
-            cameraControls.fitToObject(activeModel);
-        }
+        const nextObj = result?.model || result?.object3d;
+        applyNewActiveModel(nextObj, key, { sessionLabel: null });
 
         ui?.clearError?.({ onlyModelError: true });
-        ui?.setActiveModel?.(key);
         ui?.setLoading?.(null);
     } catch (error) {
         if (requestId === currentLoadRequestId) {
-            console.error(`Error al cargar modelo [${key}]:`, error);
+            console.warn(`Aviso al cargar modelo [${key}]:`, error);
             ui?.setLoading?.(null);
 
-            // Si había un modelo activo previo, mantenerlo intacto en el visor y en el menú
             if (hadActiveModel && previousModelKey) {
                 activeModelKey = previousModelKey;
-                ui?.setActiveModel?.(previousModelKey);
+                const prevSession = sessionUploads.find((s) => s.id === previousModelKey);
+                ui?.setActiveModel?.(previousModelKey, {
+                    sessionLabel: prevSession?.fileName || null
+                });
                 ensureRenderLoop();
             }
 
@@ -294,7 +332,169 @@ async function switchModel(key) {
                 { preserveCamera: true }
             );
         }
+    } finally {
+        if (requestId === currentLoadRequestId) {
+            isLoadingModel = false;
+            stopIdleAutoRotateAndResetTimer();
+        }
     }
+}
+
+/**
+ * Procesa un archivo local (.fbx, .glb, .gltf) usando loadModelFromFile de model-loader.js,
+ * lo registra en la sesión actual en memoria y lo abre inmediatamente en el visor 3D.
+ */
+async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
+    if (!file || typeof file.name !== "string") {
+        const msg = "⚠ No se recibió ningún archivo válido.";
+        ui?.showUploadFeedback?.(msg);
+        ui?.showError?.(msg, { preserveCamera: true });
+        return false;
+    }
+
+    const ext = extractFileExtension(file.name);
+    if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+        const invalidMsg = `⚠ Extensión no válida (${ext ? `.${ext}` : "sin extensión"}) en "${file.name}". Solo se admiten archivos .fbx, .glb y .gltf.`;
+        ui?.showUploadFeedback?.(invalidMsg);
+        ui?.showError?.(invalidMsg, { preserveCamera: true });
+        return false;
+    }
+
+    if (file.size === 0) {
+        const emptyMsg = `⚠ El archivo "${file.name}" está vacío o corrupto (0 bytes).`;
+        ui?.showUploadFeedback?.(emptyMsg);
+        ui?.showError?.(emptyMsg, { preserveCamera: true });
+        return false;
+    }
+
+    const loadModelFromFile = Reflect.get(modelLoader, "loadModelFromFile");
+    if (typeof loadModelFromFile !== "function") {
+        const missingExportMsg = `⚠ La función loadModelFromFile aún no está disponible en model-loader.js para abrir "${file.name}".`;
+        ui?.showUploadFeedback?.(missingExportMsg);
+        ui?.showError?.(missingExportMsg, { preserveCamera: true });
+        return false;
+    }
+
+    const isVeryLarge = file.size > LARGE_UPLOAD_WARNING_BYTES;
+    const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+    if (isVeryLarge) {
+        const warnLarge = `⚠ Archivo muy grande (${sizeMB} MB > 150 MB): leyendo "${file.name}", el procesamiento puede tardar…`;
+        ui?.showUploadFeedback?.(warnLarge);
+        ui?.showError?.(warnLarge, { preserveCamera: true });
+    } else {
+        ui?.clearUploadFeedback?.();
+        ui?.clearError?.({ onlyModelError: true });
+    }
+
+    const previousModelKey = activeModelKey;
+    const hadActiveModel = Boolean(activeModel);
+    const requestId = ++currentLoadRequestId;
+    isLoadingModel = true;
+    stopIdleAutoRotateAndResetTimer();
+    ui?.setLoading?.(0, "LEYENDO ARCHIVO 3D");
+
+    try {
+        const result = await loadModelFromFile(file, {
+            upAxis: "z",
+            onProgress: (ev) => {
+                if (requestId !== currentLoadRequestId) return;
+                ui?.setLoading?.(normalizeProgressValue(ev), "PROCESANDO MODELO LOCAL");
+            }
+        });
+
+        const object3d = result?.object3d || result?.model;
+        if (!object3d || typeof object3d.traverse !== "function") {
+            throw new Error("El archivo no devolvió una escena 3D válida");
+        }
+
+        if (requestId !== currentLoadRequestId) {
+            disposeModelSafe(object3d);
+            return false;
+        }
+
+        let sessionEntry = existingSessionEntry
+            || sessionUploads.find(
+                (item) =>
+                    item.fileName === file.name &&
+                    item.sizeBytes === file.size &&
+                    item.lastModified === (file.lastModified || 0)
+            );
+
+        if (sessionEntry) {
+            sessionEntry.file = file;
+            sessionEntry.format = String(result?.format || ext).toUpperCase();
+            sessionEntry.name = result?.name || stripFileExtension(file.name) || file.name;
+        } else {
+            sessionEntry = {
+                id: `session:${++sessionUploadCounter}`,
+                name: result?.name || stripFileExtension(file.name) || file.name,
+                fileName: file.name,
+                sizeBytes: file.size,
+                format: String(result?.format || ext).toUpperCase(),
+                lastModified: file.lastModified || 0,
+                file
+            };
+            sessionUploads.unshift(sessionEntry);
+        }
+
+        applyNewActiveModel(object3d, sessionEntry.id, {
+            sessionLabel: sessionEntry.fileName
+        });
+        ui?.setSessionUploads?.(sessionUploads, sessionEntry.id);
+
+        if (isVeryLarge) {
+            ui?.showUploadFeedback?.(
+                `⚠ Archivo grande (${sizeMB} MB) cargado en memoria temporal: "${file.name}".`
+            );
+            ui?.clearError?.({ onlyModelError: true });
+        } else {
+            ui?.clearUploadFeedback?.();
+            ui?.clearError?.({ onlyModelError: true });
+        }
+
+        ui?.setLoading?.(null);
+        ui?.showSection?.("modelo");
+        return true;
+    } catch (error) {
+        if (requestId === currentLoadRequestId) {
+            console.warn(`Aviso al procesar archivo subido [${file.name}]:`, error);
+            ui?.setLoading?.(null);
+
+            if (hadActiveModel && previousModelKey) {
+                activeModelKey = previousModelKey;
+                const prevSession = sessionUploads.find((s) => s.id === previousModelKey);
+                ui?.setActiveModel?.(previousModelKey, {
+                    sessionLabel: prevSession?.fileName || null
+                });
+                ensureRenderLoop();
+            }
+
+            const detail = error?.message || "archivo corrupto o formato no soportado";
+            const corruptMsg = `⚠ No se pudo abrir "${file.name}": ${detail}`;
+            ui?.showUploadFeedback?.(corruptMsg);
+            ui?.showError?.(corruptMsg, { preserveCamera: true });
+        }
+        return false;
+    } finally {
+        if (requestId === currentLoadRequestId) {
+            isLoadingModel = false;
+            stopIdleAutoRotateAndResetTimer();
+        }
+    }
+}
+
+async function handleSelectSessionModel(sessionId) {
+    const entry = sessionUploads.find((item) => item.id === sessionId);
+    if (!entry) return false;
+
+    if (activeModelKey === entry.id && activeModel) {
+        ui?.clearError?.({ onlyModelError: true });
+        ui?.setActiveModel?.(entry.id, { sessionLabel: entry.fileName });
+        ui?.showSection?.("modelo");
+        return true;
+    }
+
+    return await handleUploadFile(entry.file, { existingSessionEntry: entry });
 }
 
 /**
@@ -324,15 +524,14 @@ async function toggleCamera() {
         : false;
 
     if (isRunning) {
-        // Apagar cámara
         try {
             handController.stop?.();
         } catch (error) {
             console.warn("Aviso al detener controlador de manos:", error);
         }
         ui?.setCameraActive?.(false);
+        stopIdleAutoRotateAndResetTimer();
     } else {
-        // Activar cámara
         ui?.setCameraLoading?.(true);
         try {
             await handController.start();
@@ -342,6 +541,7 @@ async function toggleCamera() {
             ui?.setCameraActive?.(nowRunning);
             if (!nowRunning) {
                 ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
+                stopIdleAutoRotateAndResetTimer();
             } else {
                 requestAnimationFrame(() => handleResize(getSceneContainer()));
             }
@@ -349,6 +549,7 @@ async function toggleCamera() {
             console.warn("Aviso al iniciar cámara:", error);
             ui?.setCameraActive?.(false);
             ui?.showError?.(`Error de cámara: ${error?.message || error}`);
+            stopIdleAutoRotateAndResetTimer();
         } finally {
             ui?.setCameraLoading?.(false);
         }
@@ -356,8 +557,8 @@ async function toggleCamera() {
 }
 
 /**
- * Callback ejecutado al regresar al modelo desde Documentos o Planos:
- * redimensiona canvas, reajusta cámara a objeto activo y reanuda render loop.
+ * Callback ejecutado al volver a "Modelo" o "Subir modelo":
+ * redimensiona canvas y reanuda render loop sin destruir el contexto WebGL.
  */
 function handleReturnToModel() {
     isPageVisible = true;
@@ -374,16 +575,15 @@ function handleReturnToModel() {
     requestAnimationFrame(() => {
         const container = getSceneContainer();
         handleResize(container);
-        if (activeModel && cameraControls) {
-            cameraControls.fitToObject(activeModel);
-        }
+        cameraControls?.update?.(0);
         lastFrameTime = performance.now();
+        stopIdleAutoRotateAndResetTimer();
         ensureRenderLoop();
     });
 }
 
 function handleSectionChange(section) {
-    const mode = section === "modelo" ? "model" : "carousel";
+    const mode = section === "documentacion" ? "carousel" : "model";
     if (handController && typeof handController.setMode === "function") {
         try {
             handController.setMode(mode);
@@ -392,14 +592,16 @@ function handleSectionChange(section) {
         }
     }
 
-    if (section === "modelo") {
+    if (mode === "model") {
         asciiBg?.resume?.();
     } else {
         asciiBg?.pause?.();
+        stopIdleAutoRotateAndResetTimer();
     }
 }
 
 function resetCameraView() {
+    stopIdleAutoRotateAndResetTimer();
     if (activeModel && cameraControls) {
         cameraControls.fitToObject(activeModel, { animate: true });
     } else {
@@ -413,6 +615,14 @@ function initUIIntegration(models, initialKey) {
             models,
             initialModelKey: initialKey,
             onSelectModel: (key) => switchModel(key),
+            onUploadFile: (file) => handleUploadFile(file),
+            onSelectSessionModel: (id) => handleSelectSessionModel(id),
+            onFileDragStateChange: (dragging) => {
+                isDraggingFile = Boolean(dragging);
+                if (isDraggingFile) {
+                    stopIdleAutoRotateAndResetTimer();
+                }
+            },
             onStartCamera: () => toggleCamera(),
             onResetCamera: () => resetCameraView(),
             onReturnToModel: () => handleReturnToModel(),
@@ -423,25 +633,11 @@ function initUIIntegration(models, initialKey) {
         console.error("Fallo al inicializar ui.js, activando respaldo:", error);
     }
 
-    // Respaldo de emergencia solo si initUI lanzó excepción
-    const menuBtn = document.getElementById("main-menu-btn");
-    const dropdownMenu = document.getElementById("main-menu");
-    if (menuBtn && dropdownMenu) {
-        menuBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            dropdownMenu.hidden = !dropdownMenu.hidden;
-            menuBtn.setAttribute("aria-expanded", String(!dropdownMenu.hidden));
-        });
-    }
-
     const fallbackSelector = createModelSelector({
-        container: document.getElementById("model-menu-list") || document.getElementById("model-selector") || undefined,
+        container: document.getElementById("model-menu-list") || undefined,
         models,
         initialModelKey: initialKey,
-        onSelectModel: (config) => {
-            if (dropdownMenu) dropdownMenu.hidden = true;
-            return switchModel(config.key);
-        }
+        onSelectModel: (config) => switchModel(config.key)
     });
 
     const loadingPanel = document.getElementById("loading-panel");
@@ -452,13 +648,8 @@ function initUIIntegration(models, initialKey) {
     const resetBtn = document.getElementById("reset-camera");
     const startCamBtn = document.getElementById("start-camera");
 
-    if (resetBtn) {
-        resetBtn.addEventListener("click", () => resetCameraView());
-    }
-
-    if (startCamBtn) {
-        startCamBtn.addEventListener("click", () => toggleCamera());
-    }
+    resetBtn?.addEventListener("click", () => resetCameraView());
+    startCamBtn?.addEventListener("click", () => toggleCamera());
 
     ui = {
         setActiveModel(key) {
@@ -468,6 +659,7 @@ function initUIIntegration(models, initialKey) {
             fallbackSelector?.setModels?.(nextModels, nextActiveKey);
         },
         getModels: () => fallbackSelector?.getModels?.() || [],
+        setSessionUploads() {},
         setLoading(progress) {
             if (loadingPanel) {
                 if (progress === null || progress === undefined) {
@@ -513,7 +705,12 @@ function initUIIntegration(models, initialKey) {
         clearError() {
             if (cameraError) cameraError.hidden = true;
         },
+        showUploadFeedback() {},
+        clearUploadFeedback() {},
         showSection() {},
+        getSection: () => "modelo",
+        setCatalogFilter() {},
+        getCarousel: () => null,
         nextCarousel() {},
         prevCarousel() {},
         openCurrentCarousel() {},
@@ -609,6 +806,8 @@ function renderLoop(now) {
     const deltaSeconds = Math.min((now - lastFrameTime) / 1000, 0.1);
     lastFrameTime = now;
 
+    const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
+
     // Actualizar controlador de manos con try/catch: un error de gestos nunca
     // debe detener el loop de renderizado ni la navegación con el mouse.
     if (handController) {
@@ -619,9 +818,32 @@ function renderLoop(now) {
         }
     }
 
-    // La rotación automática lenta debe pausarse mientras el usuario usa el mouse y reanudarse después
-    if (isUserInteracting && cameraControls?.controls) {
-        cameraControls.controls.autoRotate = false;
+    // Autorrotación a 2 s sin cámara: cuando handController está encendido, AG-01 gobierna controls.autoRotate
+    if (!handRunning && cameraControls?.controls) {
+        const { delayMs, speed, ramp } = getAutoRotateSettings();
+        const isModelView = (ui?.getMode?.() || "model") === "model";
+        const isInhibited =
+            isUserInteracting ||
+            isLoadingModel ||
+            isDraggingFile ||
+            !activeModel ||
+            !isModelView;
+
+        if (isInhibited) {
+            lastUserInteractionTime = now;
+            idleAutoRotateAmount = 0;
+            cameraControls.controls.autoRotate = false;
+            cameraControls.controls.autoRotateSpeed = 0;
+        } else if (now - lastUserInteractionTime >= delayMs) {
+            const smoothFactor = 1 - Math.exp(-ramp * deltaSeconds);
+            idleAutoRotateAmount = Math.min(1, idleAutoRotateAmount + (1 - idleAutoRotateAmount) * smoothFactor);
+            cameraControls.controls.autoRotate = idleAutoRotateAmount > 0.001;
+            cameraControls.controls.autoRotateSpeed = speed * idleAutoRotateAmount;
+        } else {
+            idleAutoRotateAmount = 0;
+            cameraControls.controls.autoRotate = false;
+            cameraControls.controls.autoRotateSpeed = 0;
+        }
     }
 
     cameraControls?.update(deltaSeconds);
@@ -670,13 +892,24 @@ async function init() {
 
     cameraControls = createCameraControls(camera, renderer.domElement);
 
-    // Detección de uso de mouse/touch para pausar rotación automática
+    // Eventos start/end de OrbitControls + entradas de mouse/teclado/táctil detienen autorrotación al instante
     const controls = cameraControls.controls;
     controls.addEventListener("start", () => {
         isUserInteracting = true;
+        stopIdleAutoRotateAndResetTimer();
     });
     controls.addEventListener("end", () => {
         isUserInteracting = false;
+        stopIdleAutoRotateAndResetTimer();
+    });
+
+    container.addEventListener("pointerdown", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
+    container.addEventListener("wheel", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
+    container.addEventListener("touchstart", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
+    window.addEventListener("keydown", () => {
+        if ((ui?.getMode?.() || "model") === "model") {
+            stopIdleAutoRotateAndResetTimer();
+        }
     });
 
     // Pausa del render y del fondo ASCII cuando la pestaña está oculta
@@ -686,6 +919,7 @@ async function init() {
             if (ui?.getMode?.() === "model") {
                 asciiBg?.resume?.();
             }
+            stopIdleAutoRotateAndResetTimer();
             ensureRenderLoop();
         } else {
             asciiBg?.pause?.();
@@ -698,7 +932,6 @@ async function init() {
         createFpsWidget();
     }
 
-    // Iniciar bucle de renderizado
     ensureRenderLoop();
 
     // Sembrar respaldo inicial y cablear UI de inmediato (0 ms) sin bloquear por red
@@ -720,7 +953,18 @@ async function init() {
         getActiveModel: () => activeModel,
         getActiveModelKey: () => activeModelKey,
         getModelRegistry: () => [...modelRegistry],
+        getSessionUploads: () =>
+            sessionUploads.map(({ id, name, fileName, sizeBytes, format }) => ({
+                id,
+                name,
+                fileName,
+                sizeBytes,
+                format
+            })),
         switchModel,
+        uploadModelFile: handleUploadFile,
+        selectSessionModel: handleSelectSessionModel,
+        isAutoRotating: () => Boolean(cameraControls?.controls?.autoRotate),
         onGesture: handleGesture,
         handleGesture
     };
@@ -750,7 +994,7 @@ async function init() {
             { preserveCamera: true }
         );
     } else if (initialEntry?.key && !activeModel && currentLoadRequestId === 0) {
-        // Carga inicial: únicamente el modelo de menor "orden"
+        // Carga inicial: únicamente Complejo (menor "orden")
         await switchModel(initialEntry.key);
     } else if (!initialEntry?.key) {
         ui?.showError?.("⚠ No hay modelos configurados en modelos.json.", {

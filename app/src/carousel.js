@@ -1,14 +1,18 @@
 /**
- * carousel.js — Carrusel 3D cilíndrico para Planos y Documentos.
- * 
- * Tarjetas dispuestas en una hélice/cilindro CSS 3D.
- * La tarjeta frontal es grande, nítida y activa; las posteriores están giradas y tenues.
- * Soporta navegación por rueda de mouse, teclado, arrastre, clics y gestos.
+ * carousel.js — Carrusel 3D cilíndrico unificado para Planos y Documentos.
+ *
+ * Tarjetas dispuestas en un cilindro CSS 3D sin traslapes incluso con >= 14 elementos.
+ * Conserva diferenciación visual PDF (azul claro) vs Imagen (naranja) y soporta
+ * navegación por rueda de mouse, teclado, arrastre, clics directos y gestos.
  */
 
-const BASE_URL = import.meta.env.BASE_URL || "./";
+import { resolveContentFileUrl } from "./model-loader.js";
 
-export function createCarousel(container, items = [], { onOpen = () => {}, isPlans = false } = {}) {
+export function createCarousel(
+  container,
+  items = [],
+  { onOpen = () => {}, isPlans = false, ariaLabel = "Carrusel de planos y documentos" } = {}
+) {
   if (!container) return null;
 
   let currentItems = [...items];
@@ -17,14 +21,13 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
   let dragStartX = 0;
   let dragDeltaX = 0;
   let lastWheelTime = 0;
-  let isDestroyed = false;
 
   // Contenedor principal del carrusel
   const root = document.createElement("div");
   root.className = "carousel-root";
   root.tabIndex = 0;
   root.setAttribute("role", "region");
-  root.setAttribute("aria-label", isPlans ? "Carrusel de planos" : "Carrusel de documentos");
+  root.setAttribute("aria-label", ariaLabel);
 
   // Escenario 3D
   const stage = document.createElement("div");
@@ -62,45 +65,60 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
   let cardElements = [];
 
   function getCardRadius(count) {
-    // Radio cilíndrico según la cantidad de tarjetas y el ancho promedio
+    // Radio cilíndrico proporcional a la cantidad de tarjetas para evitar colisiones (ej. 14 tarjetas)
     const cardWidth = 320;
+    const cardGap = 28;
     const effectiveCount = Math.max(count, 8);
     const angleStepRad = (2 * Math.PI) / effectiveCount;
-    return Math.max(480, Math.round((cardWidth / 2) / Math.tan(angleStepRad / 2)));
+    return Math.max(480, Math.round(((cardWidth + cardGap) / 2) / Math.tan(angleStepRad / 2)));
   }
 
   function getAngleStep(count) {
     if (count <= 1) return 0;
-    // Dispersión angular cómoda en grados
-    return Math.max(28, Math.min(45, 360 / Math.max(count, 8)));
+    // Paso exacto dentro de 360 grados para evitar que la última tarjeta se superponga con la primera
+    return 360 / Math.max(count, 8);
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function buildCards() {
     cylinder.replaceChildren();
     cardElements = [];
 
+    if (!root.isConnected) {
+      container.replaceChildren(root);
+    }
+
     if (!currentItems.length) {
       const empty = document.createElement("p");
       empty.className = "empty-state";
-      empty.textContent = isPlans ? "Aún no hay planos disponibles" : "Aún no hay documentos disponibles";
+      empty.textContent = "Aún no hay elementos disponibles en esta categoría";
       container.replaceChildren(empty);
       return;
     }
 
     const count = currentItems.length;
-    const radius = getCardRadius(count);
-    const angleStep = getAngleStep(count);
 
     currentItems.forEach((item, index) => {
       const card = document.createElement("article");
       card.className = "carousel-card";
       card.dataset.index = String(index);
+      const itemIsPlans = typeof item.isPlans === "boolean" ? item.isPlans : Boolean(isPlans);
+      const categoryLabel = item.categoria === "plano" || itemIsPlans ? "PLANO" : "DOCUMENTO";
+      card.dataset.category = itemIsPlans ? "planos" : "documentos";
       card.tabIndex = 0;
       card.setAttribute("role", "button");
-      card.setAttribute("aria-label", `${item.titulo} (${index + 1} de ${count})`);
+      card.setAttribute("aria-label", `${item.titulo} (${categoryLabel}, ${index + 1} de ${count})`);
 
       const rawFile = item.archivo || "";
-      const localPath = `${BASE_URL}${isPlans ? "planos" : "documentos"}/${encodeURIComponent(rawFile).replace(/%2F/g, "/")}`;
+      const localPath = item.url || resolveContentFileUrl(itemIsPlans, rawFile);
       const isPdf = item.tipo === "pdf" || (!item.tipo && rawFile.toLowerCase().endsWith(".pdf"));
       const sizeStr = Number.isFinite(item.tamanoMB)
         ? `${item.tamanoMB.toFixed(1)} MB`
@@ -111,13 +129,16 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
         card.innerHTML = `
           <div class="card-inner">
             <div class="card-badge-row">
-              <span class="card-badge badge-pdf">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                </svg>
-                PDF
-              </span>
+              <div class="card-badges-left">
+                <span class="card-badge badge-pdf">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                  </svg>
+                  PDF
+                </span>
+                <span class="card-category-tag">${categoryLabel}</span>
+              </div>
               ${sizeStr ? `<span class="card-size-mono">${sizeStr}</span>` : ""}
             </div>
             <div class="card-doc-icon" aria-hidden="true">
@@ -144,14 +165,17 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
             </div>
             <div class="card-image-info">
               <div class="card-badge-row">
-                <span class="card-badge badge-image">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                    <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                    <polyline points="21 15 16 10 5 21"></polyline>
-                  </svg>
-                  IMAGEN
-                </span>
+                <div class="card-badges-left">
+                  <span class="card-badge badge-image">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                      <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                      <polyline points="21 15 16 10 5 21"></polyline>
+                    </svg>
+                    IMAGEN
+                  </span>
+                  <span class="card-category-tag">${categoryLabel}</span>
+                </div>
                 ${sizeStr ? `<span class="card-size-mono">${sizeStr}</span>` : ""}
               </div>
               <h3 class="card-image-title">${escapeHtml(item.titulo)}</h3>
@@ -161,7 +185,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
         `;
       }
 
-      // Clic en la tarjeta
       card.addEventListener("click", () => {
         if (index === currentIndex) {
           openCurrent();
@@ -188,15 +211,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
     updatePositions();
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
   function updatePositions() {
     if (!currentItems.length) return;
 
@@ -213,7 +227,7 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
       const cardAngle = index * angleStep;
       card.style.transform = `rotateY(${cardAngle}deg) translateZ(${radius}px)`;
 
-      // Diferencia angular relativa respecto a la activa
+      // Diferencia circular mínima respecto a la tarjeta frontal
       let diff = (index - currentIndex) % count;
       if (diff > count / 2) diff -= count;
       if (diff < -count / 2) diff += count;
@@ -232,13 +246,13 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
         card.style.filter = "brightness(0.65) blur(1px)";
         card.style.pointerEvents = "auto";
       } else {
-        card.style.opacity = "0.15";
+        card.style.opacity = "0.14";
         card.style.filter = "brightness(0.4) blur(2px)";
         card.style.pointerEvents = "none";
       }
     });
 
-    // Actualizar indicador estilo monoespaciado (ej. 05 / 16)
+    // Indicador monoespaciado (ej. 01 / 14)
     const curStr = String(currentIndex + 1).padStart(2, "0");
     const totStr = String(count).padStart(2, "0");
     indicator.innerHTML = `<span class="indicator-active">${curStr}</span> <span class="indicator-sep">/</span> <span class="indicator-total">${totStr}</span>`;
@@ -278,7 +292,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
     buildCards();
   }
 
-  // Manejo de rueda de mouse con throttle
   function onWheel(e) {
     e.preventDefault();
     const now = performance.now();
@@ -294,7 +307,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
     }
   }
 
-  // Manejo de teclado
   function onKeyDown(e) {
     if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA") {
       return;
@@ -312,7 +324,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
     }
   }
 
-  // Manejo de arrastre (drag / swipe táctil y ratón)
   function onPointerDown(e) {
     if (e.target.closest("button") || e.target.closest("a")) return;
     isDragging = true;
@@ -340,7 +351,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
     dragDeltaX = 0;
   }
 
-  // Registro de eventos
   prevBtn.addEventListener("click", () => prev());
   nextBtn.addEventListener("click", () => next());
   root.addEventListener("wheel", onWheel, { passive: false });
@@ -353,7 +363,6 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
   buildCards();
 
   function destroy() {
-    isDestroyed = true;
     root.removeEventListener("wheel", onWheel);
     root.removeEventListener("keydown", onKeyDown);
     root.removeEventListener("pointerdown", onPointerDown);
@@ -366,10 +375,12 @@ export function createCarousel(container, items = [], { onOpen = () => {}, isPla
   return {
     next,
     prev,
+    goTo,
     openCurrent,
     setItems,
     destroy,
     getCurrentIndex: () => currentIndex,
-    getCurrentItem: () => currentItems[currentIndex] || null
+    getCurrentItem: () => currentItems[currentIndex] || null,
+    getCount: () => currentItems.length
   };
 }

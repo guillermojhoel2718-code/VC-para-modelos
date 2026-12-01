@@ -20,11 +20,25 @@ import { createHandOverlay } from "./hand-overlay.js";
 
 export const NUM_HANDS = 2;
 export const DETECTION_INTERVAL_MS = 25;
+export const MIN_HAND_DETECTION_CONFIDENCE = 0.65;
+export const MIN_HAND_PRESENCE_CONFIDENCE = 0.65;
+export const MIN_TRACKING_CONFIDENCE = 0.65;
 export const ZOOM_MIN_RADIUS_FACTOR = 0.35;
 export const ZOOM_MAX_RADIUS_FACTOR = 4.0;
 export const PAN_BOUNDS_SCALE = 1.5;
 const MIN_POLAR_ANGLE = 0.08;
 const MAX_POLAR_ANGLE = Math.PI * 0.48;
+
+function buildLandmarkerOptions(modelPath, delegate) {
+    return {
+        baseOptions: { modelAssetPath: modelPath, delegate },
+        runningMode: "VIDEO",
+        numHands: NUM_HANDS,
+        minHandDetectionConfidence: MIN_HAND_DETECTION_CONFIDENCE,
+        minHandPresenceConfidence: MIN_HAND_PRESENCE_CONFIDENCE,
+        minTrackingConfidence: MIN_TRACKING_CONFIDENCE
+    };
+}
 
 /**
  * Resuelve rutas de activos locales de MediaPipe hacia una URL absoluta canónica en navegador
@@ -94,7 +108,6 @@ async function playVideoSafely(video, stream) {
     try {
         await attemptPlay();
     } catch (playErr) {
-        // Si <video autoplay> interrumpió play() con una carga concurrente, reintentar una vez
         if (playErr?.name === "AbortError") {
             await new Promise((resolve) => setTimeout(resolve, 60));
             if (video.paused && video.srcObject === stream) {
@@ -253,7 +266,39 @@ export function applyAnchoredZoomStep({
 }
 
 /**
- * Calcula la siguiente distancia cámara-objetivo con embrague acumulativo, límites 0,35×..4×
+ * Acumula un factor exponencial incremental por frame sobre la distancia objetivo de zoom,
+ * aplicando frenado cuadrático suave en el 15% extremo cercano a los límites 0,35×..4×.
+ */
+export function applyIncrementalZoomTarget({
+    targetDistance,
+    zoomFactor,
+    minDistance,
+    maxDistance
+}) {
+    if (!Number.isFinite(targetDistance) || targetDistance <= 0) {
+        return minDistance;
+    }
+    if (!Number.isFinite(zoomFactor) || zoomFactor <= 0 || zoomFactor === 1) {
+        return THREE.MathUtils.clamp(targetDistance, minDistance, maxDistance);
+    }
+
+    const brakeZone = Math.max(1, (maxDistance - minDistance) * 0.15);
+    let brakeFactor = 1.0;
+
+    if (zoomFactor < 1 && targetDistance < minDistance + brakeZone) {
+        const t = Math.max(0, (targetDistance - minDistance) / brakeZone);
+        brakeFactor = Math.max(0.06, t * t);
+    } else if (zoomFactor > 1 && targetDistance > maxDistance - brakeZone) {
+        const t = Math.max(0, (maxDistance - targetDistance) / brakeZone);
+        brakeFactor = Math.max(0.06, t * t);
+    }
+
+    const dampedFactor = Math.pow(zoomFactor, brakeFactor);
+    return THREE.MathUtils.clamp(targetDistance * dampedFactor, minDistance, maxDistance);
+}
+
+/**
+ * Calcula la siguiente distancia cámara-objetivo con límites 0,35×..4×
  * y frenado cuadrático suave en el 15% extremo del recorrido.
  */
 export function computeZoomStepDistance({
@@ -283,7 +328,7 @@ export function computeZoomStepDistance({
 
     const desiredDist = THREE.MathUtils.clamp(rawTargetDist, minDistance, maxDistance);
     const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
-    const maxDeltaPerFrame = Math.max(0.2, currentDistance * 4.0) * safeDt;
+    const maxDeltaPerFrame = Math.max(0.5, currentDistance * 12.0) * safeDt;
     const rawDelta = THREE.MathUtils.clamp(desiredDist - currentDistance, -maxDeltaPerFrame, maxDeltaPerFrame);
     const zoomSmooth = 1 - Math.exp(-Math.max(0, zoomSmoothing) * safeDt);
 
@@ -322,21 +367,25 @@ export async function createHandController({
     let lastMonotonicTimestamp = 0;
 
     let hands = [];
+    let handednesses = [];
+    let activeHandCount = 0;
     let object = null;
     let statusState = null;
     let autoRotateAmount = 0;
 
-    // Estado del embrague de zoom con ancla 3D fija al iniciar el gesto a dos manos
-    let zoomClutch = {
+    // Estado de sesión de zoom incremental con ancla 3D proyectada en el punto medio entre ambas manos
+    const zoomSession = {
         active: false,
-        refDistance: 0,
+        wasMoving: false,
+        targetDistance: 0,
         anchor: null
     };
 
-    function resetZoomClutch() {
-        zoomClutch.active = false;
-        zoomClutch.refDistance = 0;
-        zoomClutch.anchor = null;
+    function resetZoomSession() {
+        zoomSession.active = false;
+        zoomSession.wasMoving = false;
+        zoomSession.targetDistance = 0;
+        zoomSession.anchor = null;
     }
 
     const modelBounds = {
@@ -430,19 +479,18 @@ export async function createHandController({
                 visionInstance = await FilesetResolver.forVisionTasks(wasmPath);
             }
 
-            const options = {
-                baseOptions: { modelAssetPath: modelPath, delegate: currentDelegate },
-                runningMode: "VIDEO",
-                numHands: NUM_HANDS
-            };
-
             try {
-                landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
+                landmarker = await HandLandmarker.createFromOptions(
+                    visionInstance,
+                    buildLandmarkerOptions(modelPath, currentDelegate)
+                );
             } catch (gpuError) {
                 console.warn("MediaPipe GPU no disponible, usando CPU:", gpuError);
                 currentDelegate = "CPU";
-                options.baseOptions.delegate = "CPU";
-                landmarker = await HandLandmarker.createFromOptions(visionInstance, options);
+                landmarker = await HandLandmarker.createFromOptions(
+                    visionInstance,
+                    buildLandmarkerOptions(modelPath, "CPU")
+                );
             }
 
             lastMonotonicTimestamp = 0;
@@ -477,8 +525,10 @@ export async function createHandController({
                 // No retroceder nunca el timestamp si la instancia de HandLandmarker fue reutilizada
                 lastMonotonicTimestamp = Math.max(lastMonotonicTimestamp, Math.round(performance.now()));
                 hands = [];
+                handednesses = [];
+                activeHandCount = 0;
                 gesture.reset();
-                resetZoomClutch();
+                resetZoomSession();
 
                 report("no-hand", "Sin mano detectada");
             } catch (error) {
@@ -508,8 +558,10 @@ export async function createHandController({
 
         overlay.clear();
         hands = [];
+        handednesses = [];
+        activeHandCount = 0;
         gesture.reset();
-        resetZoomClutch();
+        resetZoomSession();
         autoRotateAmount = 0;
 
         if (controls) {
@@ -523,7 +575,7 @@ export async function createHandController({
 
     function setMode(mode) {
         gesture.setMode(mode);
-        resetZoomClutch();
+        resetZoomSession();
         if (mode === "carousel" && controls) {
             controls.autoRotate = false;
             autoRotateAmount = 0;
@@ -558,22 +610,23 @@ export async function createHandController({
                 try {
                     const result = landmarker.detectForVideo(video, lastMonotonicTimestamp);
                     hands = result?.landmarks || [];
+                    handednesses = result?.handednesses || result?.handedness || [];
                 } catch (detectError) {
                     console.warn("Fallo detectForVideo con delegado", currentDelegate, detectError);
                     if (currentDelegate === "GPU" && visionInstance) {
                         isRecoveringDelegate = true;
                         hands = [];
+                        handednesses = [];
                         const modelPath = resolveMediaPipeAssetUrl("mediapipe/hand_landmarker.task");
                         (async () => {
                             try {
                                 landmarker?.close();
                                 landmarker = null;
                                 currentDelegate = "CPU";
-                                landmarker = await HandLandmarker.createFromOptions(visionInstance, {
-                                    baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
-                                    runningMode: "VIDEO",
-                                    numHands: NUM_HANDS
-                                });
+                                landmarker = await HandLandmarker.createFromOptions(
+                                    visionInstance,
+                                    buildLandmarkerOptions(modelPath, "CPU")
+                                );
                                 lastMonotonicTimestamp = 0;
                             } catch (fallbackErr) {
                                 console.error("Fallo al cambiar a delegado CPU:", fallbackErr);
@@ -585,6 +638,7 @@ export async function createHandController({
                         })();
                     } else {
                         hands = [];
+                        handednesses = [];
                         report("error", detectError?.message || "Falló la detección de manos");
                         stop();
                         return;
@@ -596,13 +650,15 @@ export async function createHandController({
 
             const state = gesture.update({
                 hands,
+                handednesses,
                 deltaSeconds: dt,
                 hasFreshFrame: didRunDetection
             });
+            activeHandCount = state.handCount || 0;
 
             const visibleHands = Array.isArray(state.activeHands) && state.activeHands.length > 0
                 ? state.activeHands
-                : (state.mode === "no-hand" ? [] : hands);
+                : [];
 
             overlay.draw({
                 hands: visibleHands,
@@ -619,8 +675,8 @@ export async function createHandController({
 
             const statusMap = {
                 "no-hand": ["no-hand", "Sin mano detectada"],
-                rotating: ["rotating", "1 mano: mueve para rotar el modelo"],
-                panning: ["panning", "2 manos juntas: mueve para desplazar"],
+                rotating: ["rotating", "1 mano abierta: mueve para rotar el modelo"],
+                panning: ["panning", "1 mano cerrada (puño): mueve para desplazar"],
                 zooming: ["zooming", "2 manos: separa para acercar, junta para alejar"],
                 carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"]
             };
@@ -636,7 +692,7 @@ export async function createHandController({
                 if (controls) {
                     controls.autoRotate = false;
                 }
-                resetZoomClutch();
+                resetZoomSession();
                 return;
             }
 
@@ -644,9 +700,9 @@ export async function createHandController({
                 controls.enabled = true;
                 const currentDistance = camera.position.distanceTo(controls.target);
 
-                // 1. Rotación orbital con 1 mano
+                // 1. Rotación orbital con 1 mano abierta
                 if (state.mode === "rotating" && !state.changed && !state.reentryStabilizing) {
-                    resetZoomClutch();
+                    resetZoomSession();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.ROTATION_SMOOTHING * dt);
                     if (Number.isFinite(factor) && factor > 0 && (state.rotationX !== 0 || state.rotationY !== 0)) {
                         const offset = camera.position.clone().sub(controls.target);
@@ -670,9 +726,9 @@ export async function createHandController({
                     }
                 }
 
-                // 2. Desplazamiento (Pan) con 2 manos moviéndose juntas
+                // 2. Desplazamiento (Pan) con 1 mano cerrada (puño) dentro de la caja 1,5×
                 if (state.mode === "panning" && !state.changed && !state.reentryStabilizing) {
-                    resetZoomClutch();
+                    resetZoomSession();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
                     if (Number.isFinite(factor) && factor > 0 && (state.panDeltaX !== 0 || state.panDeltaY !== 0)) {
                         const panSpeed = currentDistance * factor;
@@ -695,9 +751,14 @@ export async function createHandController({
                     }
                 }
 
-                // 3. Zoom a dos manos hacia el punto medio con ancla Raycaster fija al iniciar el gesto
+                // 3. Zoom incremental a dos manos hacia el punto medio (se detiene cuando las manos quedan quietas)
                 if (state.mode === "zooming") {
-                    if (!zoomClutch.active && !state.reentryStabilizing) {
+                    const hasZoomDelta = !state.zoomIgnored &&
+                        !state.reentryStabilizing &&
+                        Number.isFinite(state.zoomFactor) &&
+                        state.zoomFactor !== 1;
+
+                    if (!zoomSession.active && !state.reentryStabilizing) {
                         const anchorNdc = state.zoomAnchorNdc || state.pinchNdc || { x: 0, y: 0 };
                         const anchorResult = computeZoomAnchor({
                             ndc: anchorNdc,
@@ -706,39 +767,72 @@ export async function createHandController({
                             object,
                             raycaster
                         });
-                        zoomClutch.active = true;
-                        zoomClutch.refDistance = currentDistance;
-                        zoomClutch.anchor = anchorResult.point;
+                        zoomSession.active = true;
+                        zoomSession.wasMoving = false;
+                        zoomSession.targetDistance = THREE.MathUtils.clamp(
+                            currentDistance,
+                            modelBounds.minDistance,
+                            modelBounds.maxDistance
+                        );
+                        zoomSession.anchor = anchorResult.point;
                     }
 
-                    if (state.zoomIgnored || state.reentryStabilizing) {
-                        zoomClutch.refDistance = currentDistance;
-                    } else if (zoomClutch.active && Number.isFinite(state.zoomFactor) && state.zoomFactor > 0) {
-                        const nextDistance = computeZoomStepDistance({
-                            currentDistance,
-                            refDistance: zoomClutch.refDistance,
-                            zoomFactor: state.zoomFactor,
-                            minDistance: modelBounds.minDistance,
-                            maxDistance: modelBounds.maxDistance,
-                            dt,
-                            zoomSmoothing: GESTURE_SETTINGS.ZOOM_SMOOTHING
-                        });
-
-                        if (
-                            applyAnchoredZoomStep({
+                    if (zoomSession.active && hasZoomDelta) {
+                        if (!zoomSession.wasMoving) {
+                            // Fijar ancla Raycaster actualizada al comenzar cada ráfaga de movimiento de zoom
+                            const anchorNdc = state.zoomAnchorNdc || state.pinchNdc || { x: 0, y: 0 };
+                            const anchorResult = computeZoomAnchor({
+                                ndc: anchorNdc,
                                 camera,
                                 target: controls.target,
-                                anchor: zoomClutch.anchor,
-                                nextDistance,
-                                minPan: modelBounds.minPan,
-                                maxPan: modelBounds.maxPan
-                            })
-                        ) {
-                            controls.update();
+                                object,
+                                raycaster
+                            });
+                            zoomSession.anchor = anchorResult.point;
+                            zoomSession.targetDistance = THREE.MathUtils.clamp(
+                                currentDistance,
+                                modelBounds.minDistance,
+                                modelBounds.maxDistance
+                            );
+                        }
+                        zoomSession.wasMoving = true;
+                        zoomSession.targetDistance = applyIncrementalZoomTarget({
+                            targetDistance: zoomSession.targetDistance,
+                            zoomFactor: state.zoomFactor,
+                            minDistance: modelBounds.minDistance,
+                            maxDistance: modelBounds.maxDistance
+                        });
+                    } else if (didRunDetection && !hasZoomDelta) {
+                        zoomSession.wasMoving = false;
+                    }
+
+                    if (zoomSession.active && !state.reentryStabilizing) {
+                        const distGap = Math.abs(zoomSession.targetDistance - currentDistance);
+                        if (distGap > 1e-4) {
+                            const nextDistance = smoothValue(
+                                currentDistance,
+                                zoomSession.targetDistance,
+                                GESTURE_SETTINGS.ZOOM_SMOOTHING,
+                                dt
+                            );
+                            if (
+                                applyAnchoredZoomStep({
+                                    camera,
+                                    target: controls.target,
+                                    anchor: zoomSession.anchor,
+                                    nextDistance,
+                                    minPan: modelBounds.minPan,
+                                    maxPan: modelBounds.maxPan
+                                })
+                            ) {
+                                controls.update();
+                            }
+                        } else if (!zoomSession.wasMoving) {
+                            zoomSession.targetDistance = currentDistance;
                         }
                     }
                 } else {
-                    resetZoomClutch();
+                    resetZoomSession();
 
                     if (currentDistance < modelBounds.minDistance || currentDistance > modelBounds.maxDistance) {
                         const targetDist = THREE.MathUtils.clamp(currentDistance, modelBounds.minDistance, modelBounds.maxDistance);
@@ -753,12 +847,15 @@ export async function createHandController({
                     }
                 }
 
-                // 4. Autorrotación tras 5 s sin manos (inhibida durante el periodo de gracia)
+                // 4. Autorrotación tras 2 s sin manos o con manos quietas (detención inmediata con rampa suave ante gesto)
                 const shouldAutoRotate = Boolean(state.autoRotate) && !state.inGracePeriod;
+                const rampRate = shouldAutoRotate
+                    ? GESTURE_SETTINGS.AUTO_ROTATE_RAMP
+                    : GESTURE_SETTINGS.AUTO_ROTATE_STOP_RAMP;
                 autoRotateAmount = smoothValue(
                     autoRotateAmount,
                     shouldAutoRotate ? 1 : 0,
-                    GESTURE_SETTINGS.AUTO_ROTATE_RAMP,
+                    rampRate,
                     dt
                 );
 
@@ -799,11 +896,11 @@ export async function createHandController({
         update,
         setObject(nextObject) {
             object = nextObject;
-            resetZoomClutch();
+            resetZoomSession();
             updateBounds(nextObject);
         },
         isHandDetected() {
-            return running && hands.length > 0;
+            return running && activeHandCount > 0;
         },
         setMode,
         getMode,

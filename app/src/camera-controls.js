@@ -13,6 +13,9 @@ export const CAMERA_DEFAULTS = {
     PAN_SPEED: 0.85,
     MIN_DISTANCE: 2,
     MAX_DISTANCE: 400,
+    ZOOM_MIN_RADIUS_FACTOR: 0.35,
+    ZOOM_MAX_RADIUS_FACTOR: 4.5,
+    PAN_BOUNDS_SCALE: 1.5,
     // Limitar inclinación para evitar que la cámara cruce por debajo del terreno
     MIN_POLAR_ANGLE: 0.08,
     MAX_POLAR_ANGLE: Math.PI * 0.48
@@ -61,6 +64,10 @@ export function createCameraControls(camera, domElement) {
     let homePosition = CAMERA_DEFAULTS.INITIAL_POSITION.clone();
     let homeTarget = CAMERA_DEFAULTS.INITIAL_TARGET.clone();
     let activeTransition = null;
+    let panBounds = null;
+
+    const clampedTargetScratch = new THREE.Vector3();
+    const panDeltaScratch = new THREE.Vector3();
 
     const handleControlStart = () => {
         // Cancelar transición automática si el usuario toma control con el mouse
@@ -75,6 +82,66 @@ export function createCameraControls(camera, domElement) {
             endTarget: endTarget.clone(),
             alpha: 0
         };
+    }
+
+    /**
+     * Recalcula límites de zoom (minDistance / maxDistance) y caja de desplazamiento
+     * (1.5× tamaño del modelo) según las dimensiones reales del objeto 3D.
+     */
+    function updateBoundsFromObject(object) {
+        if (!object) return null;
+
+        object.updateMatrixWorld?.(true);
+        const box = new THREE.Box3().setFromObject(object);
+        if (box.isEmpty()) return null;
+
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const sphere = box.getBoundingSphere(new THREE.Sphere());
+        const radius = Math.max(sphere.radius, 0.5);
+
+        controls.minDistance = Math.max(0.25, radius * CAMERA_DEFAULTS.ZOOM_MIN_RADIUS_FACTOR);
+        controls.maxDistance = Math.max(
+            controls.minDistance * 4,
+            radius * CAMERA_DEFAULTS.ZOOM_MAX_RADIUS_FACTOR
+        );
+
+        camera.near = Math.max(0.05, radius * 0.01);
+        camera.far = Math.max(100, radius * 20);
+        camera.updateProjectionMatrix();
+
+        const panScale = CAMERA_DEFAULTS.PAN_BOUNDS_SCALE;
+        const halfX = Math.max(size.x * panScale * 0.5, radius * 0.75);
+        const halfY = Math.max(size.y * panScale * 0.5, radius * 0.5);
+        const halfZ = Math.max(size.z * panScale * 0.5, radius * 0.75);
+
+        panBounds = {
+            min: new THREE.Vector3(
+                center.x - halfX,
+                Math.min(box.min.y, center.y - halfY * 0.5),
+                center.z - halfZ
+            ),
+            max: new THREE.Vector3(
+                center.x + halfX,
+                center.y + halfY,
+                center.z + halfZ
+            ),
+            radius,
+            center: center.clone(),
+            size: size.clone()
+        };
+
+        return panBounds;
+    }
+
+    function clampPanTarget() {
+        if (!panBounds || activeTransition) return;
+        clampedTargetScratch.copy(controls.target).clamp(panBounds.min, panBounds.max);
+        panDeltaScratch.subVectors(clampedTargetScratch, controls.target);
+        if (panDeltaScratch.lengthSq() > 1e-8) {
+            controls.target.copy(clampedTargetScratch);
+            camera.position.add(panDeltaScratch);
+        }
     }
 
     function update(dt = 0.016) {
@@ -96,29 +163,16 @@ export function createCameraControls(camera, domElement) {
         }
 
         controls.update();
+        clampPanTarget();
     }
 
     function fitToObject(object, { animate = true } = {}) {
-        if (!object) return;
+        const computed = updateBoundsFromObject(object);
+        if (!computed) return;
 
-        const box = new THREE.Box3().setFromObject(object);
-        if (box.isEmpty()) return;
-
-        const center = box.getCenter(new THREE.Vector3());
-        const sphere = box.getBoundingSphere(new THREE.Sphere());
-        const radius = Math.max(sphere.radius, 1);
-
+        const { center, radius } = computed;
         const fovRad = THREE.MathUtils.degToRad(camera.fov);
         const fitDistance = (radius / Math.sin(fovRad / 2)) * 1.25;
-
-        // Ajustar límites de distancia según la escala del modelo cargado para no perderlo de vista
-        controls.minDistance = Math.max(1.2, radius * 0.25);
-        controls.maxDistance = Math.max(50, radius * 5.5);
-
-        // Ajustar near y far al bounds del modelo para optimizar profundidad y evitar clipping innecesario
-        camera.near = Math.max(0.1, radius * 0.01);
-        camera.far = Math.max(100, radius * 20);
-        camera.updateProjectionMatrix();
 
         const viewDirection = new THREE.Vector3(0.7, 0.45, 0.7).normalize();
         const nextPosition = center.clone().addScaledVector(viewDirection, fitDistance);
@@ -157,6 +211,17 @@ export function createCameraControls(camera, domElement) {
         controls.enabled = Boolean(enabled);
     }
 
+    function getBounds() {
+        if (!panBounds) return null;
+        return {
+            minDistance: controls.minDistance,
+            maxDistance: controls.maxDistance,
+            minPan: panBounds.min.clone(),
+            maxPan: panBounds.max.clone(),
+            radius: panBounds.radius
+        };
+    }
+
     function dispose() {
         controls.removeEventListener("start", handleControlStart);
         controls.dispose();
@@ -166,6 +231,8 @@ export function createCameraControls(camera, domElement) {
         controls,
         update,
         fitToObject,
+        updateBoundsFromObject,
+        getBounds,
         reset,
         resize,
         setInteractionEnabled,

@@ -3,16 +3,20 @@
  * Máquina de estados de gestos para navegación 3D (1 y 2 manos) y control de carrusel (1 mano).
  *
  * Modos 3D ("model"):
- * - 1 mano + mover -> Rotación orbital ("rotating") con filtro One Euro, gracia de 300 ms,
+ * - 1 mano ABIERTA + mover -> Rotación orbital ("rotating") con filtro One Euro, gracia de 300 ms,
  *   descarte de 2 frames al reaparecer y atenuación progresiva cerca de los bordes.
- * - 2 manos separándose / juntándose -> Zoom ("zooming") normalizado por tamaño de mano,
- *   dirigido hacia el punto medio entre ambas manos (separar = acercar, juntar = alejar).
- * - 2 manos moviéndose juntas -> Desplazamiento ("panning") siguiendo el punto medio.
- * - Separación estricta zoom vs. pan mediante bloqueo por gesto dominante al iniciar el
- *   movimiento a dos manos + histéresis fuerte para evitar mezclar zoom y desplazamiento.
- * - Confirmación de segunda mano (~3 frames consecutivos) para descartar falsos positivos,
- *   y reinicio limpio de referencias en transiciones 1 <-> 2 manos sin saltos.
- * - Autorrotación tras 5 s sin manos detectadas (respetando el periodo de gracia de 300 ms).
+ * - 1 mano CERRADA (puño) + mover -> Desplazamiento ("panning") dentro de la caja 1,5×.
+ *   Detección robusta de curvatura en índice, medio, anular y meñique (ignorando el pulgar),
+ *   comparando distancia punta→muñeca vs MCP→muñeca normalizada por palma y ángulo PIP,
+ *   con histéresis en zona intermedia (~3 frames para conmutar) y reinicio limpio de palma sin saltos.
+ * - 2 manos -> Solo Zoom ("zooming") gobernado por el MOVIMIENTO por frame de la distancia entre
+ *   centros de palma (separar acerca, juntar aleja; manos quietas detienen el zoom de inmediato),
+ *   filtrado con One Euro, zona muerta pequeña y factor exponencial exp(-delta * ZOOM_SENSITIVITY),
+ *   normalizado por tamaño medio de palma suavizado sin que cambios de tamaño de palma anulen el zoom.
+ * - Conteo robusto 1 <-> 2 manos: filtrado de manos duplicadas (palmas a < 0,08) y bajo score de
+ *   handedness, más histéresis bidireccional (~3 frames para entrar a 2 manos, ~4 frames para salir a 1).
+ * - Autorrotación tras 2 s (AUTO_ROTATE_DELAY_MS = 2000) sin manos o con manos quietas bajo zona muerta;
+ *   cualquier gesto la detiene al instante con rampa suave.
  *
  * Modo Carrusel ("carousel"):
  * - 1 mano principal: deslizamiento horizontal rápido (swipe left/right) y pellizco breve (pinch-tap).
@@ -25,15 +29,18 @@ export const GESTURE_SETTINGS = Object.freeze({
     PAN_DEAD_ZONE: 0.0035,
     PAN_SMOOTHING: 18,
     PAN_SENSITIVITY: 2.7,
-    ZOOM_SENSITIVITY: 1.05,
-    ZOOM_DEAD_ZONE: 0.035,
-    ZOOM_SMOOTHING: 16,
+    ZOOM_SENSITIVITY: 0.65,
+    ZOOM_DEAD_ZONE: 0.004,
+    ZOOM_SMOOTHING: 18,
     TWO_HAND_CONFIRM_FRAMES: 3,
-    TWO_HAND_LOCK_THRESHOLD: 0.010,
-    TWO_HAND_PAIR_SCALE: 0.75,
-    TWO_HAND_SWITCH_HYSTERESIS: 2.6,
-    TWO_HAND_SWITCH_MIN_STEP: 0.012,
-    TWO_HAND_SWITCH_FRAMES: 3,
+    TWO_HAND_EXIT_FRAMES: 4,
+    DUPLICATE_PALM_DISTANCE: 0.08,
+    MIN_HANDEDNESS_SCORE: 0.60,
+    POSE_CONFIRM_FRAMES: 3,
+    FINGER_FLEX_EXT_MAX: 0.22,
+    FINGER_EXTEND_EXT_MIN: 0.38,
+    FIST_MIN_FLEXED_FINGERS: 3,
+    OPEN_MIN_EXTENDED_FINGERS: 3,
     HAND_LOSS_GRACE_PERIOD: 0.30,
     REENTRY_SKIP_FRAMES: 2,
     MAX_PALM_JUMP: 0.16,
@@ -41,20 +48,30 @@ export const GESTURE_SETTINGS = Object.freeze({
     ONE_EURO_MIN_CUTOFF: 1.6,
     ONE_EURO_BETA: 28,
     ONE_EURO_D_CUTOFF: 1.0,
-    PAIR_DIST_MIN_CUTOFF: 1.8,
-    PAIR_DIST_BETA: 20,
+    PAIR_DIST_MIN_CUTOFF: 2.2,
+    PAIR_DIST_BETA: 24,
     PINCH_ENTER_THRESHOLD: 0.42,
     PINCH_EXIT_THRESHOLD: 0.62,
-    FIST_ENTER_THRESHOLD: 0.55,
-    FIST_EXIT_THRESHOLD: 0.72,
-    AUTO_ROTATE_DELAY: 5,
+    FIST_ENTER_THRESHOLD: 0.22,
+    FIST_EXIT_THRESHOLD: 0.36,
+    AUTO_ROTATE_DELAY_MS: 2000,
+    AUTO_ROTATE_DELAY: 2.0,
     AUTO_ROTATE_SPEED: 0.6,
     AUTO_ROTATE_RAMP: 2.5,
+    AUTO_ROTATE_STOP_RAMP: 12.0,
     SWIPE_VELOCITY_THRESHOLD: 1.2,
     SWIPE_MIN_DISPLACEMENT: 0.08,
     SWIPE_COOLDOWN: 0.6,
     PINCH_TAP_MAX_DURATION: 0.5
 });
+
+// Cadenas articulares [MCP, PIP, DIP, TIP] de índice, medio, anular y meñique (pulgar excluido)
+const NON_THUMB_FINGER_CHAINS = Object.freeze([
+    Object.freeze([5, 6, 7, 8]),
+    Object.freeze([9, 10, 11, 12]),
+    Object.freeze([13, 14, 15, 16]),
+    Object.freeze([17, 18, 19, 20])
+]);
 
 function oneEuroAlpha(dt, cutoff) {
     if (!Number.isFinite(dt) || dt <= 0 || !Number.isFinite(cutoff) || cutoff <= 0) {
@@ -206,7 +223,7 @@ export function twoHandsNormalizedDistance(handA, handB, referencePalmSize = nul
 }
 
 /**
- * Punto medio entre pulgar (4) e índice (8) (conservado para modo carrusel y compatibilidad).
+ * Punto medio entre pulgar (4) e índice (8) (usado en modo carrusel).
  */
 export function pinchMidpoint(landmarks) {
     if (!Array.isArray(landmarks) || landmarks.length < 9) {
@@ -287,30 +304,112 @@ export function pinchRatio(landmarks, referencePalmSize = null) {
 }
 
 /**
- * Relación de cierre de dedos respecto a la palma (conservada como utilidad pura).
+ * Evalúa la curvatura de índice, medio, anular y meñique (ignorando por completo el pulgar)
+ * comparando la extensión radial (distancia punta→muñeca menos MCP→muñeca) normalizada por
+ * el tamaño de palma y el coseno articular en PIP cuando los segmentos son no degenerados.
+ *
+ * - Puño ("fist"): al menos 3 de 4 dedos flexionados.
+ * - Abierta ("open"): al menos 3 de 4 dedos extendidos.
+ * - Zona intermedia ("intermediate"): cualquier otro caso (mantiene estado previo por histéresis).
+ */
+export function classifyHandPose(landmarks) {
+    if (!Array.isArray(landmarks) || landmarks.length < 21) {
+        return {
+            pose: "intermediate",
+            flexedCount: 0,
+            extendedCount: 0,
+            avgRadialExtension: 0.5
+        };
+    }
+
+    const size = palmSize(landmarks);
+    if (!Number.isFinite(size) || size < 0.005) {
+        return {
+            pose: "intermediate",
+            flexedCount: 0,
+            extendedCount: 0,
+            avgRadialExtension: 0.5
+        };
+    }
+
+    const wrist = landmarks[0];
+    const wx = Number.isFinite(wrist?.x) ? wrist.x : 0;
+    const wy = Number.isFinite(wrist?.y) ? wrist.y : 0;
+
+    let flexedCount = 0;
+    let extendedCount = 0;
+    let extSum = 0;
+
+    for (const [mcpIdx, pipIdx, , tipIdx] of NON_THUMB_FINGER_CHAINS) {
+        const mcp = landmarks[mcpIdx];
+        const pip = landmarks[pipIdx];
+        const tip = landmarks[tipIdx];
+
+        const mx = Number.isFinite(mcp?.x) ? mcp.x : wx;
+        const my = Number.isFinite(mcp?.y) ? mcp.y : wy;
+        const px = Number.isFinite(pip?.x) ? pip.x : mx;
+        const py = Number.isFinite(pip?.y) ? pip.y : my;
+        const tx = Number.isFinite(tip?.x) ? tip.x : px;
+        const ty = Number.isFinite(tip?.y) ? tip.y : py;
+
+        const dMcp = Math.hypot(mx - wx, my - wy);
+        const dPip = Math.hypot(px - wx, py - wy);
+        const dTip = Math.hypot(tx - wx, ty - wy);
+
+        // Extensión radial punta→muñeca contra MCP→muñeca normalizada por tamaño de palma
+        const radialExt = (dTip - dMcp) / size;
+        extSum += radialExt;
+
+        // Ángulo de flexión en PIP (segmentos MCP->PIP y PIP->TIP) para resistir escorzo hacia cámara
+        const v1x = px - mx;
+        const v1y = py - my;
+        const v2x = tx - px;
+        const v2y = ty - py;
+        const seg1 = Math.hypot(v1x, v1y);
+        const seg2 = Math.hypot(v2x, v2y);
+        const hasPipSegments = seg1 > 0.03 * size && seg2 > 0.03 * size;
+        const cosPip = hasPipSegments ? (v1x * v2x + v1y * v2y) / (seg1 * seg2) : 1.0;
+
+        const isFlexed =
+            radialExt <= GESTURE_SETTINGS.FINGER_FLEX_EXT_MAX ||
+            (hasPipSegments && (cosPip < 0.05 || dTip < dPip * 0.96) && radialExt < GESTURE_SETTINGS.FINGER_EXTEND_EXT_MIN);
+
+        const isExtended =
+            !isFlexed &&
+            radialExt >= GESTURE_SETTINGS.FINGER_EXTEND_EXT_MIN &&
+            (!hasPipSegments || (cosPip > 0.30 && dTip > dPip));
+
+        if (isFlexed) {
+            flexedCount += 1;
+        } else if (isExtended) {
+            extendedCount += 1;
+        }
+    }
+
+    let pose = "intermediate";
+    if (flexedCount >= GESTURE_SETTINGS.FIST_MIN_FLEXED_FINGERS) {
+        pose = "fist";
+    } else if (extendedCount >= GESTURE_SETTINGS.OPEN_MIN_EXTENDED_FINGERS) {
+        pose = "open";
+    }
+
+    const avgRadialExtension = extSum / NON_THUMB_FINGER_CHAINS.length;
+    return {
+        pose,
+        flexedCount,
+        extendedCount,
+        avgRadialExtension: Number.isFinite(avgRadialExtension) ? avgRadialExtension : 0.5
+    };
+}
+
+/**
+ * Métrica escalar continua de apertura de los 4 dedos no pulgares (baja en puño, alta en abierta).
  */
 export function fistRatio(landmarks) {
     if (!Array.isArray(landmarks) || landmarks.length < 21) return 1.0;
-    const size = palmSize(landmarks);
-    if (!Number.isFinite(size) || size < 0.005) {
-        return 1.0;
-    }
-    const center = palmCenter(landmarks);
-    const tips = [8, 12, 16, 20];
-    let maxDist = 0;
-    let sumDist = 0;
-    for (const idx of tips) {
-        const pt = landmarks[idx];
-        const px = Number.isFinite(pt?.x) ? pt.x : center.x;
-        const py = Number.isFinite(pt?.y) ? pt.y : center.y;
-        const d = Math.hypot(px - center.x, py - center.y);
-        if (d > maxDist) maxDist = d;
-        sumDist += d;
-    }
-    const maxRatio = maxDist / size;
-    const avgRatio = (sumDist / tips.length) / size;
-    const ratio = 0.6 * maxRatio + 0.4 * avgRatio;
-    return Number.isFinite(ratio) ? ratio : 1.0;
+    const { avgRadialExtension } = classifyHandPose(landmarks);
+    const normalized = Math.max(0, avgRadialExtension);
+    return Number.isFinite(normalized) ? normalized : 1.0;
 }
 
 function isValidHand(landmarks) {
@@ -325,23 +424,90 @@ function isValidHand(landmarks) {
     );
 }
 
+function extractHandednessScore(hand, handednesses, index) {
+    if (Number.isFinite(hand?.handednessScore)) {
+        return hand.handednessScore;
+    }
+    const entry = Array.isArray(handednesses) ? handednesses[index] : null;
+    if (Array.isArray(entry) && Number.isFinite(entry[0]?.score)) {
+        return entry[0].score;
+    }
+    if (entry && typeof entry === "object" && Number.isFinite(entry.score)) {
+        return entry.score;
+    }
+    return 1.0;
+}
+
 /**
- * Filtra manos válidas (>=21 landmarks finitos) y retorna hasta 2 ordenadas por tamaño.
+ * Filtra manos válidas (>=21 landmarks finitos), descarta detecciones con bajo score de handedness,
+ * elimina manos duplicadas sobre la misma palma (centros de palma a < DUPLICATE_PALM_DISTANCE)
+ * y retorna hasta 2 manos ordenadas por confianza y tamaño.
  */
-export function selectValidHands(hands) {
+export function selectValidHands(
+    hands,
+    {
+        handednesses = null,
+        minHandednessScore = GESTURE_SETTINGS.MIN_HANDEDNESS_SCORE,
+        duplicatePalmDistance = GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE
+    } = {}
+) {
     if (!Array.isArray(hands) || hands.length === 0) return [];
-    const valid = hands.filter(isValidHand);
-    if (valid.length <= 2) return valid;
-    return [...valid]
-        .sort((a, b) => palmSize(b) - palmSize(a))
-        .slice(0, 2);
+
+    const minScore = Number.isFinite(minHandednessScore) ? minHandednessScore : 0;
+    const minDupDist = Number.isFinite(duplicatePalmDistance) && duplicatePalmDistance >= 0
+        ? duplicatePalmDistance
+        : GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE;
+
+    const candidates = [];
+    for (let i = 0; i < hands.length; i++) {
+        const lm = hands[i];
+        if (!isValidHand(lm)) continue;
+
+        const score = extractHandednessScore(lm, handednesses, i);
+        if (score < minScore) continue;
+
+        candidates.push({
+            landmarks: lm,
+            score,
+            size: palmSize(lm),
+            center: palmCenter(lm)
+        });
+    }
+
+    if (candidates.length === 0) return [];
+
+    // Priorizar mayor confianza y luego mayor tamaño de palma al deduplicar
+    candidates.sort((a, b) => {
+        if (Math.abs(b.score - a.score) > 0.08) {
+            return b.score - a.score;
+        }
+        return b.size - a.size;
+    });
+
+    const keptCandidates = [];
+    for (const candidate of candidates) {
+        const isDuplicate = keptCandidates.some((kept) => {
+            const dist = Math.hypot(
+                candidate.center.x - kept.center.x,
+                candidate.center.y - kept.center.y
+            );
+            return dist < minDupDist;
+        });
+
+        if (!isDuplicate) {
+            keptCandidates.push(candidate);
+            if (keptCandidates.length >= 2) break;
+        }
+    }
+
+    return keptCandidates.map((item) => item.landmarks);
 }
 
 /**
  * Selecciona la mano principal (la más grande/cercana a cámara), usada en modo carrusel.
  */
-export function selectPrimaryHand(hands) {
-    const valid = selectValidHands(hands);
+export function selectPrimaryHand(hands, options = {}) {
+    const valid = selectValidHands(hands, options);
     if (valid.length === 0) return null;
     if (valid.length === 1) return valid[0];
     return palmSize(valid[1]) > palmSize(valid[0]) ? valid[1] : valid[0];
@@ -373,13 +539,17 @@ export function applyDeadZone(value, deadZone = GESTURE_SETTINGS.ROTATION_DEAD_Z
  * @param {"model"|"carousel"} [options.initialMode="model"]
  */
 export function createGestureState({ mirrored = true, initialMode = "model" } = {}) {
+    const autoRotateDelaySec = GESTURE_SETTINGS.AUTO_ROTATE_DELAY_MS / 1000;
+
     let controllerMode = initialMode === "carousel" ? "carousel" : "model";
     let stateMode = "no-hand";
 
-    let noHandSeconds = GESTURE_SETTINGS.AUTO_ROTATE_DELAY;
+    let noHandSeconds = 0;
+    let stillHandSeconds = 0;
+    let lastSampleHadMotion = false;
     let autoRotateAmount = 1;
 
-    // Estado de 1 mano (rotación / carrusel)
+    // Estado de 1 mano (rotación con mano abierta / pan con puño / carrusel)
     let previousPalm = null;
     let rotationX = 0;
     let rotationY = 0;
@@ -387,6 +557,9 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     let panDeltaY = 0;
     let zoomFactor = 1;
     let smoothedPalmSize = 0;
+    let confirmedHandPose = null; // null | "open" | "fist"
+    let poseCandidate = null;
+    let poseCandidateFrames = 0;
 
     // Estado de carrusel
     let currentTime = 0;
@@ -400,33 +573,27 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     let wasHandLost = false;
     let handLossElapsed = 0;
     let reentryFramesRemaining = 0;
+    let graceJustEnded = false;
 
-    // Estado de 2 manos: confirmación de segunda mano y bloqueo por gesto dominante con histéresis
+    // Estado de 2 manos: histéresis bidireccional (3 frames entrada, 4 frames salida) y zoom por movimiento
     let confirmedTwoHands = false;
     let twoHandCandidateFrames = 0;
-    let twoHandLock = null; // null | "zooming" | "panning"
-    let switchCandidateCount = 0;
+    let twoHandExitFrames = 0;
+    let sessionTwoHandPalmSize = 0;
     let smoothedTwoHandPalmSize = 0;
-    let decisionMid = null;
-    let decisionRawPairDist = 0;
-    let initialNormPairDist = 1.0;
     let previousMid = null;
-    let previousRawPairDist = null;
+    let previousFilteredPairDist = null;
     let lockedZoomAnchorNdc = null;
+    let lastActiveZoomHands = [];
 
     // Filtros One Euro para 1 mano
     const palmFilterX = createOneEuroFilter();
     const palmFilterY = createOneEuroFilter();
 
-    // Filtros One Euro para 2 manos (punto medio y distancia entre palmas)
+    // Filtros One Euro para 2 manos (punto medio y distancia cruda entre centros de palma)
     const midFilterX = createOneEuroFilter();
     const midFilterY = createOneEuroFilter();
-    const normPairDistFilter = createOneEuroFilter({
-        minCutoff: GESTURE_SETTINGS.PAIR_DIST_MIN_CUTOFF,
-        beta: GESTURE_SETTINGS.PAIR_DIST_BETA,
-        dCutoff: GESTURE_SETTINGS.ONE_EURO_D_CUTOFF
-    });
-    const rawPairDistFilter = createOneEuroFilter({
+    const pairDistFilter = createOneEuroFilter({
         minCutoff: GESTURE_SETTINGS.PAIR_DIST_MIN_CUTOFF,
         beta: GESTURE_SETTINGS.PAIR_DIST_BETA,
         dCutoff: GESTURE_SETTINGS.ONE_EURO_D_CUTOFF
@@ -435,6 +602,9 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     function clearSingleHandReferences() {
         previousPalm = null;
         smoothedPalmSize = 0;
+        confirmedHandPose = null;
+        poseCandidate = null;
+        poseCandidateFrames = 0;
         isPinching = false;
         pinchStartTime = 0;
         palmFilterX.reset();
@@ -442,19 +612,16 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     }
 
     function clearTwoHandReferences() {
-        twoHandLock = null;
-        switchCandidateCount = 0;
+        twoHandExitFrames = 0;
+        sessionTwoHandPalmSize = 0;
         smoothedTwoHandPalmSize = 0;
-        decisionMid = null;
-        decisionRawPairDist = 0;
-        initialNormPairDist = 1.0;
         previousMid = null;
-        previousRawPairDist = null;
+        previousFilteredPairDist = null;
         lockedZoomAnchorNdc = null;
+        lastActiveZoomHands = [];
         midFilterX.reset();
         midFilterY.reset();
-        normPairDistFilter.reset();
-        rawPairDistFilter.reset();
+        pairDistFilter.reset();
     }
 
     function clearTrackingReferences() {
@@ -467,6 +634,8 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         swipeCooldownTimer = 0;
         confirmedTwoHands = false;
         twoHandCandidateFrames = 0;
+        stillHandSeconds = 0;
+        lastSampleHadMotion = false;
         clearSingleHandReferences();
         clearTwoHandReferences();
     }
@@ -489,6 +658,19 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
     function getMode() {
         return controllerMode;
+    }
+
+    function updateAutoRotateRamp(shouldAutoRotate, dt) {
+        const rampRate = shouldAutoRotate
+            ? GESTURE_SETTINGS.AUTO_ROTATE_RAMP
+            : GESTURE_SETTINGS.AUTO_ROTATE_STOP_RAMP;
+        autoRotateAmount = smoothValue(
+            autoRotateAmount,
+            shouldAutoRotate ? 1 : 0,
+            rampRate,
+            dt
+        );
+        return autoRotateAmount;
     }
 
     function buildIdleResponse({
@@ -515,6 +697,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             zoomIgnored: false,
             pinchRatio: 1.0,
             fistRatio: 1.0,
+            handPose: null,
             pinchMidpoint: null,
             pinchNdc: null,
             twoHandsMidpoint: null,
@@ -531,26 +714,94 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         const c2 = palmCenter(handB);
         const rawDist = Math.hypot(c1.x - c2.x, c1.y - c2.y);
         const avgSize = Math.max(0.04, (palmSize(handA) + palmSize(handB)) * 0.5);
-        const normDist = twoHandsNormalizedDistance(handA, handB, avgSize);
 
+        sessionTwoHandPalmSize = avgSize;
         smoothedTwoHandPalmSize = avgSize;
         midFilterX.reset(mid.x);
         midFilterY.reset(mid.y);
-        normPairDistFilter.reset(normDist);
-        rawPairDistFilter.reset(rawDist);
+        pairDistFilter.reset(rawDist);
 
-        decisionMid = { x: mid.x, y: mid.y };
-        decisionRawPairDist = rawDist;
-        initialNormPairDist = normDist;
         previousMid = { x: mid.x, y: mid.y };
-        previousRawPairDist = rawDist;
-        twoHandLock = null;
-        switchCandidateCount = 0;
+        previousFilteredPairDist = rawDist;
         lockedZoomAnchorNdc = landmarkToNdc(mid, { mirrored });
+        lastActiveZoomHands = [handA, handB];
+    }
+
+    function resyncTwoHandPairAfterFlicker(handA, handB) {
+        const mid = twoHandsMidpoint(handA, handB);
+        const c1 = palmCenter(handA);
+        const c2 = palmCenter(handB);
+        const rawDist = Math.hypot(c1.x - c2.x, c1.y - c2.y);
+
+        midFilterX.reset(mid.x);
+        midFilterY.reset(mid.y);
+        pairDistFilter.reset(rawDist);
+        previousMid = { x: mid.x, y: mid.y };
+        previousFilteredPairDist = rawDist;
+        lastActiveZoomHands = [handA, handB];
+    }
+
+    function updateSingleHandPose(hand, hasFreshFrame) {
+        const poseInfo = classifyHandPose(hand);
+        const detectedPose = poseInfo.pose; // "fist" | "open" | "intermediate"
+
+        if (confirmedHandPose === null) {
+            confirmedHandPose = detectedPose === "fist" ? "fist" : "open";
+            poseCandidate = null;
+            poseCandidateFrames = 0;
+            return {
+                pose: confirmedHandPose,
+                poseChanged: false,
+                poseInfo
+            };
+        }
+
+        if (!hasFreshFrame) {
+            return {
+                pose: confirmedHandPose,
+                poseChanged: false,
+                poseInfo
+            };
+        }
+
+        if (detectedPose === "intermediate" || detectedPose === confirmedHandPose) {
+            poseCandidate = null;
+            poseCandidateFrames = 0;
+            return {
+                pose: confirmedHandPose,
+                poseChanged: false,
+                poseInfo
+            };
+        }
+
+        if (poseCandidate === detectedPose) {
+            poseCandidateFrames += 1;
+        } else {
+            poseCandidate = detectedPose;
+            poseCandidateFrames = 1;
+        }
+
+        if (poseCandidateFrames >= GESTURE_SETTINGS.POSE_CONFIRM_FRAMES) {
+            confirmedHandPose = detectedPose;
+            poseCandidate = null;
+            poseCandidateFrames = 0;
+            return {
+                pose: confirmedHandPose,
+                poseChanged: true,
+                poseInfo
+            };
+        }
+
+        return {
+            pose: confirmedHandPose,
+            poseChanged: false,
+            poseInfo
+        };
     }
 
     function update({
         hands = [],
+        handednesses = null,
         deltaSeconds = 0,
         currentRotationX = rotationX,
         currentRotationY = rotationY,
@@ -572,7 +823,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         rotationX = Number.isFinite(currentRotationX) ? currentRotationX : 0;
         rotationY = Number.isFinite(currentRotationY) ? currentRotationY : 0;
 
-        const validHands = selectValidHands(hands);
+        const validHands = selectValidHands(hands, { handednesses });
         const gestures = [];
 
         // 1. Caso sin manos: limpiar referencias y aplicar periodo de gracia (~300 ms)
@@ -588,6 +839,8 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             }
 
             const inGracePeriod = wasHandLost && handLossElapsed <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD;
+            graceJustEnded = wasHandLost && !inGracePeriod && handLossElapsed - dt <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD;
+
 
             if (controllerMode === "carousel") {
                 noHandSeconds = 0;
@@ -603,7 +856,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
             if (inGracePeriod) {
                 noHandSeconds = 0;
-                autoRotateAmount = smoothValue(autoRotateAmount, 0, GESTURE_SETTINGS.AUTO_ROTATE_RAMP, dt);
+                updateAutoRotateRamp(false, dt);
                 return buildIdleResponse({
                     changed,
                     inGracePeriod: true,
@@ -613,20 +866,15 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 });
             }
 
-            noHandSeconds += dt;
-            const autoRotate = noHandSeconds >= GESTURE_SETTINGS.AUTO_ROTATE_DELAY;
-            autoRotateAmount = smoothValue(
-                autoRotateAmount,
-                autoRotate ? 1 : 0,
-                GESTURE_SETTINGS.AUTO_ROTATE_RAMP,
-                dt
-            );
+            if (!graceJustEnded) noHandSeconds += dt;
+            const autoRotate = noHandSeconds >= autoRotateDelaySec - 1e-9;
+            const amt = updateAutoRotateRamp(autoRotate, dt);
 
             return buildIdleResponse({
                 changed,
                 inGracePeriod: false,
                 autoRotate,
-                autoRotateAmt: autoRotateAmount,
+                autoRotateAmt: amt,
                 gestures
             });
         }
@@ -634,8 +882,8 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         // Hay al menos una mano válida
         hadActiveHand = true;
         handLossElapsed = 0;
+        graceJustEnded = false;
         noHandSeconds = 0;
-        autoRotateAmount = smoothValue(autoRotateAmount, 0, GESTURE_SETTINGS.AUTO_ROTATE_RAMP, dt);
 
         const sampleDt = hasFreshFrame ? Math.max(dt, sampleDtAccumulator) : 0;
         if (hasFreshFrame) {
@@ -644,6 +892,10 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
         // 2. MODO CARRUSEL: usa siempre la mano principal (swipe + pinch-tap sin cambios)
         if (controllerMode === "carousel") {
+            stillHandSeconds = 0;
+            lastSampleHadMotion = false;
+            autoRotateAmount = 0;
+
             const primaryHand = selectPrimaryHand(validHands);
             const rawSize = palmSize(primaryHand);
             if (smoothedPalmSize <= 0 || !Number.isFinite(smoothedPalmSize)) {
@@ -689,6 +941,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     zoomIgnored: false,
                     pinchRatio: currentPinch,
                     fistRatio: currentFist,
+                    handPose: null,
                     pinchMidpoint: currentPinchMid,
                     pinchNdc: currentPinchNdc,
                     twoHandsMidpoint: null,
@@ -755,6 +1008,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 zoomIgnored: false,
                 pinchRatio: currentPinch,
                 fistRatio: currentFist,
+                handPose: null,
                 pinchMidpoint: currentPinchMid,
                 pinchNdc: currentPinchNdc,
                 twoHandsMidpoint: null,
@@ -765,39 +1019,97 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             };
         }
 
-        // 3. MODO MODELO: Gestión de conteo de manos (1 mano vs. 2 manos con filtro antifalsos positivos)
+        // 3. MODO MODELO: Histéresis bidireccional en conteo 1 <-> 2 manos
+        // - Entrar a "2 manos" exige TWO_HAND_CONFIRM_FRAMES (~3) frames consecutivos.
+        // - Salir de "2 manos" a "1 mano" exige TWO_HAND_EXIT_FRAMES (~4) frames consecutivos.
         let justTransitionedHandCount = false;
+        let recoveringFromTwoHandFlicker = false;
 
         if (validHands.length >= 2) {
             if (!confirmedTwoHands) {
                 if (hasFreshFrame) {
                     twoHandCandidateFrames += 1;
                 }
-                // Exigir al menos TWO_HAND_CONFIRM_FRAMES (~3 frames) antes de entrar a 2 manos
                 if (twoHandCandidateFrames >= GESTURE_SETTINGS.TWO_HAND_CONFIRM_FRAMES) {
                     confirmedTwoHands = true;
                     justTransitionedHandCount = true;
+                    twoHandExitFrames = 0;
                     wasHandLost = false;
                     reentryFramesRemaining = 0;
+                    stillHandSeconds = 0;
+                    lastSampleHadMotion = true;
                     clearSingleHandReferences();
                     seedTwoHandSession(validHands[0], validHands[1]);
                 }
+            } else {
+                if (twoHandExitFrames > 0) {
+                    recoveringFromTwoHandFlicker = true;
+                    twoHandExitFrames = 0;
+                    resyncTwoHandPairAfterFlicker(validHands[0], validHands[1]);
+                }
             }
         } else {
-            // Solo 1 mano visible: descartar candidato de segunda mano o salir limpiamente de modo 2 manos
+            // Solo 1 mano detectada en este frame
             twoHandCandidateFrames = 0;
             if (confirmedTwoHands) {
-                confirmedTwoHands = false;
-                justTransitionedHandCount = true;
-                clearTwoHandReferences();
-                clearSingleHandReferences();
+                if (hasFreshFrame) {
+                    twoHandExitFrames += 1;
+                }
+                if (twoHandExitFrames >= GESTURE_SETTINGS.TWO_HAND_EXIT_FRAMES) {
+                    confirmedTwoHands = false;
+                    twoHandExitFrames = 0;
+                    justTransitionedHandCount = true;
+                    stillHandSeconds = 0;
+                    lastSampleHadMotion = true;
+                    clearTwoHandReferences();
+                    clearSingleHandReferences();
+                }
             }
         }
 
-        // 3A. MODO DOS MANOS CONFIRMADO (Zoom o Pan con bloqueo por eje dominante + histéresis)
-        if (confirmedTwoHands && validHands.length >= 2) {
+        // 3A. MODO DOS MANOS CONFIRMADO: únicamente ZOOM por movimiento de distancia entre manos
+        if (confirmedTwoHands) {
+            // Si una mano parpadeó brevemente (< 4 frames), sostener zooming sin salto ni zoom espurio
+            if (validHands.length < 2) {
+                const changed = stateMode !== "zooming";
+                stateMode = "zooming";
+                if (!lastSampleHadMotion) {
+                    stillHandSeconds += dt;
+                }
+                const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
+                const amt = updateAutoRotateRamp(autoRotate, dt);
+
+                return {
+                    mode: "zooming",
+                    changed,
+                    handCount: 2,
+                    activeHands: validHands,
+                    inGracePeriod: false,
+                    reentryStabilizing: false,
+                    edgeFactor: edgeAttenuationFactor(validHands[0]),
+                    rotationX: 0,
+                    rotationY: 0,
+                    panDeltaX: 0,
+                    panDeltaY: 0,
+                    zoomFactor: 1,
+                    zoomRatio: 1,
+                    zoomIgnored: true,
+                    pinchRatio: 1.0,
+                    fistRatio: 1.0,
+                    handPose: null,
+                    pinchMidpoint: previousMid,
+                    pinchNdc: lockedZoomAnchorNdc,
+                    twoHandsMidpoint: previousMid,
+                    zoomAnchorNdc: lockedZoomAnchorNdc,
+                    autoRotate,
+                    autoRotateAmount: amt,
+                    gestures
+                };
+            }
+
             const handA = validHands[0];
             const handB = validHands[1];
+            lastActiveZoomHands = [handA, handB];
             const edgeFactor = Math.min(edgeAttenuationFactor(handA), edgeAttenuationFactor(handB));
 
             const rawMid = twoHandsMidpoint(handA, handB);
@@ -806,14 +1118,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             const rawPairDist = Math.hypot(c1.x - c2.x, c1.y - c2.y);
             const rawAvgSize = Math.max(0.04, (palmSize(handA) + palmSize(handB)) * 0.5);
 
-            if (justTransitionedHandCount) {
-                const nextMode = "zooming";
-                const changed = stateMode !== nextMode;
-                stateMode = nextMode;
+            if (justTransitionedHandCount || recoveringFromTwoHandFlicker) {
+                const changed = stateMode !== "zooming" || justTransitionedHandCount;
+                stateMode = "zooming";
+                const amt = updateAutoRotateRamp(false, dt);
                 return {
-                    mode: stateMode,
-                    changed: true,
-                    prevModeChanged: changed,
+                    mode: "zooming",
+                    changed,
                     handCount: 2,
                     activeHands: [handA, handB],
                     inGracePeriod: false,
@@ -828,182 +1139,122 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     zoomIgnored: true,
                     pinchRatio: 1.0,
                     fistRatio: 1.0,
+                    handPose: null,
                     pinchMidpoint: rawMid,
                     pinchNdc: lockedZoomAnchorNdc,
                     twoHandsMidpoint: rawMid,
                     zoomAnchorNdc: lockedZoomAnchorNdc,
                     autoRotate: false,
-                    autoRotateAmount: 0,
+                    autoRotateAmount: amt,
                     gestures
                 };
             }
 
+            // Suavizar tamaño medio de palma de referencia acotado respecto al tamaño inicial de la sesión;
+            // al dividir únicamente el delta de distancia cruda (ΔD / S_suave), cambios en S jamás anulan el zoom.
             if (hasFreshFrame) {
+                const baseRef = sessionTwoHandPalmSize > 0 ? sessionTwoHandPalmSize : rawAvgSize;
+                const clampedAvgSize = Math.max(baseRef * 0.70, Math.min(baseRef * 1.40, rawAvgSize));
                 smoothedTwoHandPalmSize = smoothedTwoHandPalmSize > 0
-                    ? smoothValue(smoothedTwoHandPalmSize, rawAvgSize, 2.5, sampleDt)
+                    ? smoothValue(smoothedTwoHandPalmSize, clampedAvgSize, 1.5, sampleDt)
                     : rawAvgSize;
             }
-            const rawNormDist = twoHandsNormalizedDistance(handA, handB, smoothedTwoHandPalmSize);
+
+            const safePalmRef = Math.max(0.04, smoothedTwoHandPalmSize || rawAvgSize);
 
             let filteredMid = previousMid || rawMid;
-            let filteredRawPairDist = previousRawPairDist ?? rawPairDist;
-            let filteredNormDist = initialNormPairDist;
+            let filteredPairDist = previousFilteredPairDist ?? rawPairDist;
             let jumpRejected = false;
 
             if (hasFreshFrame) {
                 if (previousMid) {
                     const midJump = Math.hypot(rawMid.x - previousMid.x, rawMid.y - previousMid.y);
-                    if (midJump > GESTURE_SETTINGS.MAX_PALM_JUMP) {
+                    const distJump = previousFilteredPairDist !== null
+                        ? Math.abs(rawPairDist - previousFilteredPairDist)
+                        : 0;
+                    if (midJump > GESTURE_SETTINGS.MAX_PALM_JUMP * 1.5 || distJump > GESTURE_SETTINGS.MAX_PALM_JUMP * 2.0) {
                         jumpRejected = true;
                         midFilterX.reset(rawMid.x);
                         midFilterY.reset(rawMid.y);
-                        rawPairDistFilter.reset(rawPairDist);
-                        normPairDistFilter.reset(rawNormDist);
+                        pairDistFilter.reset(rawPairDist);
                         filteredMid = { x: rawMid.x, y: rawMid.y };
-                        filteredRawPairDist = rawPairDist;
-                        filteredNormDist = rawNormDist;
-                        if (twoHandLock === "zooming") {
-                            initialNormPairDist = rawNormDist;
-                        }
+                        filteredPairDist = rawPairDist;
                     } else {
                         filteredMid = {
                             x: midFilterX.filter(rawMid.x, sampleDt),
                             y: midFilterY.filter(rawMid.y, sampleDt)
                         };
-                        filteredRawPairDist = rawPairDistFilter.filter(rawPairDist, sampleDt);
-                        filteredNormDist = normPairDistFilter.filter(rawNormDist, sampleDt);
+                        filteredPairDist = pairDistFilter.filter(rawPairDist, sampleDt);
                     }
                 } else {
                     midFilterX.reset(rawMid.x);
                     midFilterY.reset(rawMid.y);
-                    rawPairDistFilter.reset(rawPairDist);
-                    normPairDistFilter.reset(rawNormDist);
+                    pairDistFilter.reset(rawPairDist);
                     filteredMid = { x: rawMid.x, y: rawMid.y };
-                    filteredRawPairDist = rawPairDist;
-                    filteredNormDist = rawNormDist;
+                    filteredPairDist = rawPairDist;
                 }
             } else {
                 filteredMid = { x: midFilterX.value, y: midFilterY.value };
-                filteredRawPairDist = rawPairDistFilter.value;
-                filteredNormDist = normPairDistFilter.value;
+                filteredPairDist = pairDistFilter.value;
             }
 
             const currentMidNdc = landmarkToNdc(filteredMid, { mirrored });
-
-            // Decisión de bloqueo por gesto dominante e histéresis entre zoom y pan
-            let lockJustSwitched = false;
-            if (hasFreshFrame && !jumpRejected) {
-                if (twoHandLock === null) {
-                    const refMid = decisionMid || filteredMid;
-                    const zoomDisp = GESTURE_SETTINGS.TWO_HAND_PAIR_SCALE * Math.abs(filteredRawPairDist - decisionRawPairDist);
-                    const panDisp = Math.hypot(filteredMid.x - refMid.x, filteredMid.y - refMid.y);
-                    const dominantDisp = Math.max(zoomDisp, panDisp);
-
-                    if (dominantDisp >= GESTURE_SETTINGS.TWO_HAND_LOCK_THRESHOLD) {
-                        if (zoomDisp >= panDisp) {
-                            twoHandLock = "zooming";
-                            // Mantener ancla capturada al iniciar el gesto a dos manos y referencia suave
-                            if (!lockedZoomAnchorNdc) {
-                                lockedZoomAnchorNdc = currentMidNdc;
-                            }
-                        } else {
-                            twoHandLock = "panning";
-                            lockJustSwitched = true;
-                        }
-                        switchCandidateCount = 0;
-                    }
-                } else {
-                    const stepZoom = previousRawPairDist !== null
-                        ? GESTURE_SETTINGS.TWO_HAND_PAIR_SCALE * Math.abs(filteredRawPairDist - previousRawPairDist)
-                        : 0;
-                    const stepPan = previousMid
-                        ? Math.hypot(filteredMid.x - previousMid.x, filteredMid.y - previousMid.y)
-                        : 0;
-
-                    if (twoHandLock === "zooming") {
-                        if (
-                            stepPan >= GESTURE_SETTINGS.TWO_HAND_SWITCH_MIN_STEP &&
-                            stepPan > stepZoom * GESTURE_SETTINGS.TWO_HAND_SWITCH_HYSTERESIS
-                        ) {
-                            switchCandidateCount += 1;
-                            if (switchCandidateCount >= GESTURE_SETTINGS.TWO_HAND_SWITCH_FRAMES) {
-                                twoHandLock = "panning";
-                                switchCandidateCount = 0;
-                                lockJustSwitched = true;
-                            }
-                        } else {
-                            switchCandidateCount = 0;
-                        }
-                    } else if (twoHandLock === "panning") {
-                        if (
-                            stepZoom >= GESTURE_SETTINGS.TWO_HAND_SWITCH_MIN_STEP &&
-                            stepZoom > stepPan * GESTURE_SETTINGS.TWO_HAND_SWITCH_HYSTERESIS
-                        ) {
-                            switchCandidateCount += 1;
-                            if (switchCandidateCount >= GESTURE_SETTINGS.TWO_HAND_SWITCH_FRAMES) {
-                                twoHandLock = "zooming";
-                                switchCandidateCount = 0;
-                                initialNormPairDist = filteredNormDist;
-                                lockedZoomAnchorNdc = currentMidNdc;
-                                lockJustSwitched = true;
-                            }
-                        } else {
-                            switchCandidateCount = 0;
-                        }
-                    }
-                }
+            if (!lockedZoomAnchorNdc) {
+                lockedZoomAnchorNdc = currentMidNdc;
             }
 
-            const nextMode = twoHandLock === "panning" ? "panning" : "zooming";
-            const changed = nextMode !== stateMode || lockJustSwitched;
-            stateMode = nextMode;
-
+            const changed = stateMode !== "zooming";
+            stateMode = "zooming";
             rotationX = 0;
             rotationY = 0;
-            let zoomIgnored = false;
+            panDeltaX = 0;
+            panDeltaY = 0;
 
-            if (stateMode === "panning") {
-                zoomFactor = 1;
-                let dx = 0;
-                let dy = 0;
-
-                if (hasFreshFrame && !changed && !jumpRejected && previousMid) {
-                    dx = applyDeadZone(filteredMid.x - previousMid.x, GESTURE_SETTINGS.PAN_DEAD_ZONE);
-                    dy = applyDeadZone(filteredMid.y - previousMid.y, GESTURE_SETTINGS.PAN_DEAD_ZONE);
-                }
-
-                const screenDx = (mirrored ? -1 : 1) * dx;
-                const screenDy = dy;
-                panDeltaX = screenDx * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
-                panDeltaY = screenDy * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
-            } else {
-                // Modo zooming (o ventana inicial neutra antes de superar el umbral de bloqueo)
-                panDeltaX = 0;
-                panDeltaY = 0;
-
-                if (twoHandLock === null || lockJustSwitched) {
-                    zoomFactor = 1;
-                    zoomIgnored = true;
-                } else {
-                    const deltaNorm = filteredNormDist - initialNormPairDist;
-                    const deadZone = GESTURE_SETTINGS.ZOOM_DEAD_ZONE;
-                    let effectiveDelta = 0;
-                    if (Math.abs(deltaNorm) > deadZone) {
-                        effectiveDelta = (deltaNorm - Math.sign(deltaNorm) * deadZone) * edgeFactor;
-                    }
-                    // Separar manos (effectiveDelta > 0) -> zoomFactor < 1 (acercar)
-                    // Juntar manos (effectiveDelta < 0) -> zoomFactor > 1 (alejar)
-                    zoomFactor = Math.exp(-effectiveDelta * GESTURE_SETTINGS.ZOOM_SENSITIVITY);
+            let effectiveDelta = 0;
+            if (hasFreshFrame && !changed && !jumpRejected && previousFilteredPairDist !== null) {
+                // Usa diferencias de la misma señal filtrada; la escala de palma queda fijada
+                // al iniciar la sesión para que acercar manos a cámara no cancele el gesto.
+                const rawStep = filteredPairDist - previousFilteredPairDist;
+                const deltaNorm = rawStep / safePalmRef;
+                const deadZone = GESTURE_SETTINGS.ZOOM_DEAD_ZONE;
+                if (Math.abs(deltaNorm) > deadZone) {
+                    // Compensación moderada de la latencia del filtro One Euro a 40 Hz.
+                    effectiveDelta = (deltaNorm - Math.sign(deltaNorm) * deadZone) * edgeFactor;
                 }
             }
 
             if (hasFreshFrame) {
                 previousMid = filteredMid;
-                previousRawPairDist = filteredRawPairDist;
+                previousFilteredPairDist = filteredPairDist;
+
+                if (effectiveDelta !== 0) {
+                    // Actualizar ancla al punto medio actual si veníamos de estar quietos
+                    if (!lastSampleHadMotion) {
+                        lockedZoomAnchorNdc = currentMidNdc;
+                    }
+                    stillHandSeconds = 0;
+                    lastSampleHadMotion = true;
+                } else {
+                    lastSampleHadMotion = false;
+                }
             }
 
+            if (!lastSampleHadMotion) {
+                stillHandSeconds += dt;
+            }
+
+            // Separar manos (effectiveDelta > 0) -> zoomFactor < 1 (acercar)
+            // Juntar manos (effectiveDelta < 0) -> zoomFactor > 1 (alejar)
+            // Manos quietas (effectiveDelta === 0) -> zoomFactor === 1 (zoom detenido)
+            zoomFactor = effectiveDelta === 0
+                ? 1
+                : Math.exp(-effectiveDelta * GESTURE_SETTINGS.ZOOM_SENSITIVITY);
+
+            const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
+            const amt = updateAutoRotateRamp(autoRotate, dt);
+
             return {
-                mode: stateMode,
+                mode: "zooming",
                 changed,
                 handCount: 2,
                 activeHands: [handA, handB],
@@ -1012,25 +1263,26 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 edgeFactor,
                 rotationX: 0,
                 rotationY: 0,
-                panDeltaX,
-                panDeltaY,
+                panDeltaX: 0,
+                panDeltaY: 0,
                 zoomFactor,
                 zoomRatio: zoomFactor,
-                zoomIgnored,
+                zoomIgnored: effectiveDelta === 0,
                 pinchRatio: 1.0,
                 fistRatio: 1.0,
+                handPose: null,
                 pinchMidpoint: filteredMid,
                 pinchNdc: lockedZoomAnchorNdc || currentMidNdc,
                 twoHandsMidpoint: filteredMid,
                 zoomAnchorNdc: lockedZoomAnchorNdc || currentMidNdc,
-                autoRotate: false,
-                autoRotateAmount: 0,
+                autoRotate,
+                autoRotateAmount: amt,
                 gestures
             };
         }
 
-        // 3B. MODO UNA MANO EN MODELO: siempre rotar (sin puño ni pellizco)
-        // Si hay una 2da mano espuria aún no confirmada (<3 frames), seguir la mano más cercana a previousPalm
+        // 3B. MODO UNA MANO EN MODELO: Mano abierta -> "rotating", Puño cerrado -> "panning"
+        // Si hay una 2da mano aún no confirmada (< 3 frames), seguir la mano más cercana a previousPalm
         let trackedHand = validHands[0];
         if (validHands.length > 1) {
             if (previousPalm) {
@@ -1046,6 +1298,9 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
         const rawPalm = palmCenter(trackedHand);
         const edgeFactor = edgeAttenuationFactor(trackedHand);
+        const currentFistMetric = fistRatio(trackedHand);
+        const { pose: activePose, poseChanged } = updateSingleHandPose(trackedHand, hasFreshFrame);
+        const targetSingleMode = activePose === "fist" ? "panning" : "rotating";
 
         // Descartar los primeros REENTRY_SKIP_FRAMES frames tras recuperar una mano perdida
         if (wasHandLost && reentryFramesRemaining > 0) {
@@ -1056,14 +1311,17 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 }
             }
 
-            const changed = stateMode !== "rotating";
-            stateMode = "rotating";
+            const changed = stateMode !== targetSingleMode;
+            stateMode = targetSingleMode;
             palmFilterX.reset(rawPalm.x);
             palmFilterY.reset(rawPalm.y);
             previousPalm = { x: rawPalm.x, y: rawPalm.y };
+            stillHandSeconds = 0;
+            lastSampleHadMotion = false;
+            const amt = updateAutoRotateRamp(false, dt);
 
             return {
-                mode: "rotating",
+                mode: targetSingleMode,
                 changed,
                 handCount: 1,
                 activeHands: [trackedHand],
@@ -1078,19 +1336,21 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 zoomRatio: 1,
                 zoomIgnored: false,
                 pinchRatio: 1.0,
-                fistRatio: 1.0,
+                fistRatio: currentFistMetric,
+                handPose: activePose,
                 pinchMidpoint: null,
                 pinchNdc: null,
                 twoHandsMidpoint: null,
                 zoomAnchorNdc: null,
                 autoRotate: false,
-                autoRotateAmount: 0,
+                autoRotateAmount: amt,
                 gestures
             };
         }
 
-        const changed = stateMode !== "rotating" || justTransitionedHandCount;
-        stateMode = "rotating";
+        // Al cambiar entre puño y mano abierta (o al transicionar desde otro conteo), reiniciar palma sin salto
+        const changed = stateMode !== targetSingleMode || justTransitionedHandCount || poseChanged;
+        stateMode = targetSingleMode;
 
         let nextPalm = previousPalm || rawPalm;
         let jumpRejected = false;
@@ -1116,26 +1376,53 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             }
         }
 
+        zoomFactor = 1;
+        rotationX = 0;
+        rotationY = 0;
         panDeltaX = 0;
         panDeltaY = 0;
-        zoomFactor = 1;
+
+        const activeDeadZone = stateMode === "panning"
+            ? GESTURE_SETTINGS.PAN_DEAD_ZONE
+            : GESTURE_SETTINGS.ROTATION_DEAD_ZONE;
 
         let dx = 0;
         let dy = 0;
         if (hasFreshFrame && !changed && !jumpRejected && previousPalm) {
-            dx = applyDeadZone(nextPalm.x - previousPalm.x, GESTURE_SETTINGS.ROTATION_DEAD_ZONE);
-            dy = applyDeadZone(nextPalm.y - previousPalm.y, GESTURE_SETTINGS.ROTATION_DEAD_ZONE);
+            dx = applyDeadZone(nextPalm.x - previousPalm.x, activeDeadZone);
+            dy = applyDeadZone(nextPalm.y - previousPalm.y, activeDeadZone);
         }
 
         if (hasFreshFrame) {
             previousPalm = nextPalm;
+            const hasMotion = dx !== 0 || dy !== 0 || poseChanged;
+            if (hasMotion) {
+                stillHandSeconds = 0;
+                lastSampleHadMotion = true;
+            } else {
+                lastSampleHadMotion = false;
+            }
         }
 
-        rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
-        rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
+        if (!lastSampleHadMotion) {
+            stillHandSeconds += dt;
+        }
+
+        if (stateMode === "panning") {
+            const screenDx = (mirrored ? -1 : 1) * dx;
+            const screenDy = dy;
+            panDeltaX = screenDx === 0 ? 0 : screenDx * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
+            panDeltaY = screenDy === 0 ? 0 : screenDy * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
+        } else {
+            rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
+            rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
+        }
+
+        const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
+        const amt = updateAutoRotateRamp(autoRotate, dt);
 
         return {
-            mode: "rotating",
+            mode: stateMode,
             changed,
             handCount: 1,
             activeHands: [trackedHand],
@@ -1144,19 +1431,20 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             edgeFactor,
             rotationX,
             rotationY,
-            panDeltaX: 0,
-            panDeltaY: 0,
+            panDeltaX,
+            panDeltaY,
             zoomFactor: 1,
             zoomRatio: 1,
             zoomIgnored: false,
             pinchRatio: 1.0,
-            fistRatio: 1.0,
+            fistRatio: currentFistMetric,
+            handPose: activePose,
             pinchMidpoint: null,
             pinchNdc: null,
             twoHandsMidpoint: null,
             zoomAnchorNdc: null,
-            autoRotate: false,
-            autoRotateAmount: 0,
+            autoRotate,
+            autoRotateAmount: amt,
             gestures
         };
     }

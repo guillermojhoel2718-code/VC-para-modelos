@@ -15,62 +15,158 @@
     </div>
 
     <nav class="toolbar" aria-label="Navegación principal">
-      <div class="menu-dropdown-wrapper">
-        <button id="main-menu-btn" class="button menu-toggle" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="main-menu">
-          <span class="menu-label">Menú</span>
-          <span class="menu-arrow" aria-hidden="true">▾</span>
+      <div id="main-tablist" class="nav-tabs" role="tablist" aria-label="Secciones principales">
+        <button
+          id="tab-modelo"
+          class="nav-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="scene"
+          tabindex="0"
+          data-tab="modelo"
+        >
+          <span class="nav-tab-label">Modelo</span>
         </button>
-        <div id="main-menu" class="dropdown-menu" role="menu" hidden>
-          <div class="menu-group-label" role="presentation">MODELO 3D</div>
-          <div id="model-menu-list" class="menu-model-list" role="group" aria-label="Modelos 3D">
-            <button type="button" role="menuitem" class="menu-item is-active" data-model-key="complejo" aria-pressed="true">
-              <span class="menu-item-indicator" aria-hidden="true">▶</span>
-              <span class="menu-item-label">Complejo</span>
-            </button>
-            <button type="button" role="menuitem" class="menu-item" data-model-key="educacion" aria-pressed="false">
-              <span class="menu-item-indicator" aria-hidden="true">▶</span>
-              <span class="menu-item-label">Edificio de Educación</span>
-            </button>
-          </div>
-          <div class="menu-separator" role="separator"></div>
-          <div class="menu-group-label" role="presentation">DOCUMENTACIÓN</div>
-          <button type="button" role="menuitem" class="menu-item" data-section="planos">
-            <span class="menu-item-indicator" aria-hidden="true">⊞</span> Planos
-          </button>
-          <button type="button" role="menuitem" class="menu-item" data-section="documentos">
-            <span class="menu-item-indicator" aria-hidden="true">≡</span> Documentos
-          </button>
-        </div>
+        <button
+          id="tab-subir"
+          class="nav-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="upload-section"
+          tabindex="-1"
+          data-tab="subir"
+        >
+          <span class="nav-tab-label">Subir modelo</span>
+          <span id="session-upload-count" class="tab-count-badge" hidden>0</span>
+        </button>
+        <button
+          id="tab-documentacion"
+          class="nav-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="content-section"
+          tabindex="-1"
+          data-tab="documentacion"
+        >
+          <span class="nav-tab-label">Planos y documentos</span>
+        </button>
       </div>
     </nav>
   </header>
 
   <main>
-    <section id="scene" class="scene-viewport" aria-label="Visor 3D" aria-hidden="false">
-      <!-- Botón flotante para centrar vista dentro del visor -->
-      <button id="reset-camera" class="viewport-icon-btn" type="button" title="Centrar vista" aria-label="Centrar vista">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="7"></circle>
-          <line x1="12" y1="1" x2="12" y2="5"></line>
-          <line x1="12" y1="19" x2="12" y2="23"></line>
-          <line x1="1" y1="12" x2="5" y2="12"></line>
-          <line x1="19" y1="12" x2="23" y2="12"></line>
-        </svg>
-      </button>
+    <section id="scene" class="scene-viewport" role="tabpanel" aria-labelledby="tab-modelo" aria-label="Visor 3D" aria-hidden="false">
+      <!-- Controles compactos sobre el visor en la pestaña "Modelo" -->
+      <div id="viewport-hud" class="viewport-hud">
+        <button id="reset-camera" class="viewport-icon-btn" type="button" title="Centrar vista" aria-label="Centrar vista">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="7"></circle>
+            <line x1="12" y1="1" x2="12" y2="5"></line>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="1" y1="12" x2="5" y2="12"></line>
+            <line x1="19" y1="12" x2="23" y2="12"></line>
+          </svg>
+        </button>
+
+        <div id="model-selector-bar" class="model-selector-bar" aria-label="Selector de modelos de ejemplo">
+          <span class="selector-group-tag">EJEMPLOS</span>
+          <div id="model-menu-list" class="model-chip-list" role="group" aria-label="Modelos 3D">
+            <button type="button" class="model-chip is-active" data-model-key="complejo" aria-pressed="true">
+              <span class="model-chip-indicator" aria-hidden="true">●</span>
+              <span class="model-chip-label">Complejo</span>
+            </button>
+            <button type="button" class="model-chip" data-model-key="educacion" aria-pressed="false">
+              <span class="model-chip-indicator" aria-hidden="true">●</span>
+              <span class="model-chip-label">Edificio de Educación</span>
+            </button>
+          </div>
+          <span id="active-session-pill" class="active-session-pill" hidden></span>
+        </div>
+      </div>
+
+      <!-- Superposición visual al arrastrar un archivo directamente sobre el visor 3D -->
+      <div id="viewport-drop-overlay" class="viewport-drop-overlay" hidden aria-hidden="true">
+        <div class="viewport-drop-card">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <p class="viewport-drop-title">Suelta el modelo 3D para abrirlo en el visor</p>
+          <p class="viewport-drop-hint">Acepta archivos .fbx, .glb y .gltf (solo en esta sesión)</p>
+        </div>
+      </div>
     </section>
 
-    <section id="content-section" class="content-section" aria-live="polite" hidden>
+    <section id="upload-section" class="upload-section" role="tabpanel" aria-labelledby="tab-subir" hidden>
+      <div class="upload-workspace">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">CARGA LOCAL EN MEMORIA · SESIÓN TEMPORAL</p>
+            <h2 id="upload-title">Subir Modelo 3D</h2>
+          </div>
+        </div>
+
+        <div id="upload-dropzone" class="upload-dropzone">
+          <div class="upload-dropzone-icon" aria-hidden="true">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <p class="upload-dropzone-title">Arrastra y suelta aquí tu archivo 3D o selecciónalo desde tu equipo</p>
+          <p class="upload-dropzone-desc">
+            Se abrirá de inmediato en el visor 3D reemplazando al modelo en escena, sin guardarse de forma permanente (al recargar vuelve Complejo). También puedes soltar archivos directamente sobre el visor 3D.
+          </p>
+          <div class="upload-actions">
+            <button id="choose-model-btn" type="button" class="button button-primary">Elegir archivo</button>
+            <input id="model-file-input" class="sr-only" type="file" accept=".fbx,.glb,.gltf" aria-label="Elegir archivo de modelo 3D">
+          </div>
+          <p class="upload-meta-hint">Formatos compatibles: <strong>.fbx</strong> · <strong>.glb</strong> · <strong>.gltf</strong> &nbsp;|&nbsp; Aviso si supera 150 MB</p>
+        </div>
+
+        <p id="upload-feedback" class="upload-feedback" role="alert" hidden></p>
+
+        <div class="session-models-panel">
+          <div class="session-models-header">
+            <h3 class="session-models-title">Modelos subidos en esta sesión</h3>
+            <span class="session-models-subtitle">Guardados en memoria temporal</span>
+          </div>
+          <p id="session-models-empty" class="session-models-empty">Aún no has cargado ningún archivo en esta sesión.</p>
+          <ul id="session-models-list" class="session-models-list" hidden aria-label="Modelos subidos en esta sesión"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="content-section" class="content-section" role="tabpanel" aria-labelledby="tab-documentacion" aria-live="polite" hidden>
       <div class="section-heading">
         <div>
           <p class="eyebrow">CENTRO COMUNITARIO SAN LUIS</p>
-          <h2 id="content-title"></h2>
+          <h2 id="content-title">Planos y Documentos</h2>
         </div>
-        <button id="close-content-btn" type="button" class="close-section-btn" title="Cerrar y volver al modelo (Esc)" aria-label="Cerrar y volver al modelo">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+        <div class="content-heading-controls">
+          <div id="content-filter-bar" class="content-filter-bar" role="group" aria-label="Filtrar planos y documentos">
+            <button type="button" class="filter-chip is-active" data-content-filter="all" aria-pressed="true">
+              Todos <span class="filter-chip-count" data-filter-count="all">14</span>
+            </button>
+            <button type="button" class="filter-chip" data-content-filter="planos" aria-pressed="false">
+              Planos <span class="filter-chip-count" data-filter-count="planos">10</span>
+            </button>
+            <button type="button" class="filter-chip" data-content-filter="documentos" aria-pressed="false">
+              Documentos <span class="filter-chip-count" data-filter-count="documentos">4</span>
+            </button>
+          </div>
+          <button id="close-content-btn" type="button" class="close-section-btn" title="Volver al modelo (Esc)" aria-label="Volver al modelo">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
       </div>
       <div id="content-items" class="content-items"></div>
     </section>
@@ -89,7 +185,7 @@
   <!-- Barra de estado discreta inferior izquierda -->
   <p id="status" class="status-bar" data-state="idle" role="status" aria-live="polite">
     <span class="status-dot" aria-hidden="true"></span>
-    <span class="status-text">Sin manos · girando automáticamente</span>
+    <span class="status-text">Sin movimiento · girando automáticamente</span>
   </p>
 
   <!-- Panel de cámara flotante inferior derecha -->
@@ -104,19 +200,19 @@
       <div class="guide-group" data-guide-group="model">
         <div class="gesture-rule" data-rule="rotating" data-alt-rule="one-hand">
           <span class="rule-icon" aria-hidden="true">🖐</span>
-          <span class="rule-text"><strong>1 mano + mover</strong> → rotar</span>
+          <span class="rule-text"><strong>1 mano abierta + mover</strong> → rotar</span>
+        </div>
+        <div class="gesture-rule" data-rule="panning">
+          <span class="rule-icon" aria-hidden="true">✊</span>
+          <span class="rule-text"><strong>1 mano cerrada + mover</strong> → desplazar</span>
         </div>
         <div class="gesture-rule" data-rule="zooming" data-alt-rule="two-hands">
           <span class="rule-icon" aria-hidden="true">👐</span>
-          <span class="rule-text"><strong>2 manos: separar / juntar</strong> → acercar / alejar</span>
-        </div>
-        <div class="gesture-rule" data-rule="panning">
-          <span class="rule-icon" aria-hidden="true">🙌</span>
-          <span class="rule-text"><strong>2 manos juntas + mover</strong> → desplazar</span>
+          <span class="rule-text"><strong>2 manos:</strong> separar acerca / juntar aleja</span>
         </div>
         <div class="gesture-rule" data-rule="no-hand" data-alt-rule="idle">
           <span class="rule-icon" aria-hidden="true">🔄</span>
-          <span class="rule-text"><strong>Sin manos 5 s</strong> → giro automático</span>
+          <span class="rule-text"><strong>Sin movimiento 2 s</strong> → giro automático</span>
         </div>
       </div>
 
