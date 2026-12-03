@@ -65,6 +65,14 @@ export const GESTURE_SETTINGS = Object.freeze({
     SWIPE_VELOCITY_THRESHOLD: 1.2,
     SWIPE_MIN_DISPLACEMENT: 0.08,
     SWIPE_COOLDOWN: 0.6,
+    SWIPE_REARM_SPEED: 0.22,
+    SWIPE_REARM_CENTER_RADIUS: 0.22,
+    SWIPE_MAX_DURATION: 0.45,
+    CLUTCH_CONFIRM_FRAMES: 3,
+    CLUTCH_MAX_DELTA_PER_FRAME: 0.12,
+    DETAIL_PAN_SMOOTHING: 16,
+    DETAIL_CLOSE_COOLDOWN: 0.6,
+    DETAIL_CLOSE_MIN_DISPLACEMENT: 0.18,
     PINCH_TAP_MAX_DURATION: 0.5
 });
 
@@ -544,7 +552,7 @@ export function applyDeadZone(value, deadZone = GESTURE_SETTINGS.ROTATION_DEAD_Z
 export function createGestureState({ mirrored = true, initialMode = "model" } = {}) {
     const autoRotateDelaySec = GESTURE_SETTINGS.AUTO_ROTATE_DELAY_MS / 1000;
 
-    let controllerMode = initialMode === "carousel" ? "carousel" : "model";
+    let controllerMode = ["carousel", "detail"].includes(initialMode) ? initialMode : "model";
     let stateMode = "no-hand";
 
     let noHandSeconds = 0;
@@ -570,6 +578,17 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     let isPinching = false;
     let pinchStartTime = 0;
     let swipeCooldownTimer = 0;
+    let swipeArmed = true;
+    let swipeStartPalm = null;
+    let swipeStartTime = 0;
+    let swipeLastPalm = null;
+    let swipeQuietFrames = 0;
+    let twoHandPose = null;
+    let twoHandPoseCandidate = null;
+    let twoHandPoseFrames = 0;
+    let previousDetailPalm = null;
+    let detailCloseCooldown = 0;
+    let clutchReanchor = false;
 
     // Estado de pérdida y reentrada sin saltos
     let hadActiveHand = false;
@@ -635,6 +654,17 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         zoomFactor = 1;
         sampleDtAccumulator = 0;
         swipeCooldownTimer = 0;
+        swipeArmed = true;
+        swipeStartPalm = null;
+        swipeStartTime = 0;
+        swipeLastPalm = null;
+        swipeQuietFrames = 0;
+        twoHandPose = null;
+        twoHandPoseCandidate = null;
+        twoHandPoseFrames = 0;
+        previousDetailPalm = null;
+        detailCloseCooldown = 0;
+        clutchReanchor = false;
         confirmedTwoHands = false;
         twoHandCandidateFrames = 0;
         stillHandSeconds = 0;
@@ -655,7 +685,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
     }
 
     function setMode(mode) {
-        controllerMode = mode === "carousel" ? "carousel" : "model";
+        controllerMode = ["carousel", "detail"].includes(mode) ? mode : "model";
         reset();
     }
 
@@ -816,9 +846,10 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         currentTime += dt;
         sampleDtAccumulator += dt;
 
-        if (requestedMode === "carousel" || requestedMode === "model") {
+        if (["carousel", "model", "detail"].includes(requestedMode)) {
             controllerMode = requestedMode;
         }
+        detailCloseCooldown = Math.max(0, detailCloseCooldown - dt);
 
         if (swipeCooldownTimer > 0) {
             swipeCooldownTimer = Math.max(0, swipeCooldownTimer - dt);
@@ -843,10 +874,14 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             }
 
             const inGracePeriod = wasHandLost && handLossElapsed <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD;
+            if (confirmedTwoHands && handLossElapsed <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD) {
+                stateMode = twoHandPose === "fist" ? "zoom-paused" : "zooming";
+                return { mode: stateMode, changed: false, handCount: 2, activeHands: [], inGracePeriod: true, reentryStabilizing: false, edgeFactor: 0, rotationX: 0, rotationY: 0, panDeltaX: 0, panDeltaY: 0, zoomFactor: 1, zoomRatio: 1, zoomIgnored: true, pinchRatio: 1, fistRatio: 1, handPose: twoHandPose, pinchMidpoint: previousMid, pinchNdc: lockedZoomAnchorNdc, twoHandsMidpoint: previousMid, zoomAnchorNdc: lockedZoomAnchorNdc, autoRotate: false, autoRotateAmount: 0, gestures };
+            }
             graceJustEnded = wasHandLost && !inGracePeriod && handLossElapsed - dt <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD;
 
 
-            if (controllerMode === "carousel") {
+            if (controllerMode === "carousel" || controllerMode === "detail") {
                 noHandSeconds = 0;
                 autoRotateAmount = 0;
                 return buildIdleResponse({
@@ -960,23 +995,27 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             stateMode = "carousel";
 
             if (hasFreshFrame) {
-                if (
-                    previousPalm &&
-                    currentPinch > GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD &&
-                    swipeCooldownTimer <= 0
-                ) {
-                    const rawDx = rawPalm.x - previousPalm.x;
-                    const screenDx = (mirrored ? -1 : 1) * rawDx * edgeFactor;
+                if (previousPalm) {
+                    const screenDx = (mirrored ? -1 : 1) * (rawPalm.x - previousPalm.x) * edgeFactor;
                     const vx = sampleDt > 0.0001 ? screenDx / sampleDt : 0;
-
-                    if (
-                        Math.abs(vx) >= GESTURE_SETTINGS.SWIPE_VELOCITY_THRESHOLD &&
-                        Math.abs(screenDx) >= GESTURE_SETTINGS.SWIPE_MIN_DISPLACEMENT
-                    ) {
-                        const direction = screenDx > 0 ? "right" : "left";
-                        gestures.push({ type: "swipe", direction });
-                        swipeCooldownTimer = GESTURE_SETTINGS.SWIPE_COOLDOWN;
-                    }
+                    const screenX = mirrored ? 1 - rawPalm.x : rawPalm.x;
+                    if (!swipeArmed) {
+                        swipeQuietFrames = Math.abs(vx) < GESTURE_SETTINGS.SWIPE_REARM_SPEED && Math.abs(screenX - 0.5) < GESTURE_SETTINGS.SWIPE_REARM_CENTER_RADIUS ? swipeQuietFrames + 1 : 0;
+                        if (swipeCooldownTimer <= 0 && swipeQuietFrames >= 3) { swipeArmed = true; swipeQuietFrames = 0; swipeLastPalm = { ...rawPalm }; }
+                    } else if (currentPinch > GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD && Math.abs(vx) >= GESTURE_SETTINGS.SWIPE_VELOCITY_THRESHOLD) {
+                        if (!swipeStartPalm) { swipeStartPalm = swipeLastPalm ? { ...swipeLastPalm } : (previousPalm ? { ...previousPalm } : { ...rawPalm }); swipeStartTime = currentTime - sampleDt; }
+                        const displacement = (mirrored ? -1 : 1) * (rawPalm.x - swipeStartPalm.x);
+                        if (Math.abs(displacement) >= GESTURE_SETTINGS.SWIPE_MIN_DISPLACEMENT && currentTime - swipeStartTime <= GESTURE_SETTINGS.SWIPE_MAX_DURATION) {
+                            gestures.push({ type: "swipe", direction: displacement > 0 ? "right" : "left" });
+                            swipeCooldownTimer = GESTURE_SETTINGS.SWIPE_COOLDOWN;
+                            swipeArmed = false;
+                            swipeStartPalm = null;
+                            swipeStartTime = 0;
+                            swipeLastPalm = { ...rawPalm };
+                            swipeQuietFrames = 0;
+                        }
+                    } else if (swipeStartPalm && currentTime - swipeStartTime > GESTURE_SETTINGS.SWIPE_MAX_DURATION) swipeStartPalm = null;
+                    if (swipeArmed && !swipeStartPalm) swipeLastPalm = { ...rawPalm };
                 }
 
                 if (currentPinch <= GESTURE_SETTINGS.PINCH_ENTER_THRESHOLD) {
@@ -1021,6 +1060,52 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 autoRotateAmount: 0,
                 gestures
             };
+        }
+
+        if (controllerMode === "detail") {
+            const primaryHand = selectPrimaryHand(validHands);
+            const palm = palmCenter(primaryHand);
+            const pose = classifyHandPose(primaryHand).pose;
+            if (validHands.length >= 2) {
+                const a = classifyHandPose(validHands[0]).pose;
+                const b = classifyHandPose(validHands[1]).pose;
+                const nextPose = a === "open" && b === "open" ? "open" : a === "fist" && b === "fist" ? "fist" : null;
+                if (hasFreshFrame && nextPose && nextPose !== twoHandPose) {
+                    if (twoHandPoseCandidate === nextPose) twoHandPoseFrames++; else { twoHandPoseCandidate = nextPose; twoHandPoseFrames = 1; }
+                    if (twoHandPoseFrames >= GESTURE_SETTINGS.CLUTCH_CONFIRM_FRAMES) { twoHandPose = nextPose; twoHandPoseCandidate = null; twoHandPoseFrames = 0; clutchReanchor = true; }
+                } else if (!nextPose) { twoHandPoseCandidate = null; twoHandPoseFrames = 0; }
+                if (!nextPose) {
+                    twoHandPose = null;
+                    previousFilteredPairDist = null;
+                }
+                const ca = palmCenter(validHands[0]), cb = palmCenter(validHands[1]);
+                const midpoint = { x: (ca.x + cb.x) / 2, y: (ca.y + cb.y) / 2 };
+                if (twoHandPose === "open") {
+                    const distance = Math.hypot(ca.x - cb.x, ca.y - cb.y);
+                    if (clutchReanchor || previousFilteredPairDist === null) { pairDistFilter.reset(distance); previousFilteredPairDist = distance; clutchReanchor = false; }
+                    else if (hasFreshFrame) {
+                        const filtered = pairDistFilter.filter(distance, sampleDt);
+                        const delta = Math.max(-GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, Math.min(GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, filtered - previousFilteredPairDist));
+                        if (Math.abs(delta) > GESTURE_SETTINGS.ZOOM_DEAD_ZONE) gestures.push({ type: "detail-zoom", factor: Math.exp(delta * GESTURE_SETTINGS.ZOOM_SENSITIVITY), centerX: midpoint.x, centerY: midpoint.y });
+                        previousFilteredPairDist = filtered;
+                    }
+                }
+                previousDetailPalm = null;
+                const mode = twoHandPose === "fist" ? "zoom-paused" : "zooming";
+                stateMode = mode;
+                return { mode, changed: false, handCount: 2, activeHands: validHands, inGracePeriod: false, gestures, zoomFactor: 1, zoomIgnored: true, pinchRatio: 1, fistRatio: 1, handPose: twoHandPose, twoHandsMidpoint: midpoint, autoRotate: false, autoRotateAmount: 0 };
+            }
+            twoHandPose = null; twoHandPoseCandidate = null; twoHandPoseFrames = 0; previousFilteredPairDist = null;
+            if (hasFreshFrame && pose === "fist" && previousDetailPalm) {
+                const dx = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.x - palm.x) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt));
+                const dy = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.y - palm.y) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt));
+                if (dx || dy) gestures.push({ type: "detail-pan", dx, dy });
+            } else if (hasFreshFrame && pose === "open" && previousDetailPalm && detailCloseCooldown <= 0) {
+                if (palm.y - previousDetailPalm.y >= GESTURE_SETTINGS.DETAIL_CLOSE_MIN_DISPLACEMENT) { gestures.push({ type: "detail-close" }); detailCloseCooldown = GESTURE_SETTINGS.DETAIL_CLOSE_COOLDOWN; }
+            }
+            if (hasFreshFrame) previousDetailPalm = palm;
+            stateMode = pose === "fist" ? "panning" : "rotating";
+            return { mode: stateMode, changed: false, handCount: 1, activeHands: [primaryHand], inGracePeriod: false, gestures, zoomFactor: 1, zoomIgnored: true, pinchRatio: 1, fistRatio: fistRatio(primaryHand), handPose: pose, autoRotate: false, autoRotateAmount: 0 };
         }
 
         // 3. MODO MODELO: Histéresis bidireccional en conteo 1 <-> 2 manos
@@ -1076,7 +1161,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             // Si una mano parpadeó brevemente (< 4 frames), sostener zooming sin salto ni zoom espurio
             if (validHands.length < 2) {
                 const changed = stateMode !== "zooming";
-                stateMode = "zooming";
+                stateMode = twoHandPose === "fist" ? "zoom-paused" : "zooming";
                 if (!lastSampleHadMotion) {
                     stillHandSeconds += dt;
                 }
@@ -1084,11 +1169,11 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 const amt = updateAutoRotateRamp(autoRotate, dt);
 
                 return {
-                    mode: "zooming",
+                    mode: stateMode,
                     changed,
                     handCount: 2,
                     activeHands: validHands,
-                    inGracePeriod: false,
+                    inGracePeriod: handLossElapsed <= GESTURE_SETTINGS.HAND_LOSS_GRACE_PERIOD,
                     reentryStabilizing: false,
                     edgeFactor: edgeAttenuationFactor(validHands[0]),
                     rotationX: 0,
@@ -1100,7 +1185,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     zoomIgnored: true,
                     pinchRatio: 1.0,
                     fistRatio: 1.0,
-                    handPose: null,
+                    handPose: twoHandPose,
                     pinchMidpoint: previousMid,
                     pinchNdc: lockedZoomAnchorNdc,
                     twoHandsMidpoint: previousMid,
@@ -1113,6 +1198,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
             const handA = validHands[0];
             const handB = validHands[1];
+            const poseA = classifyHandPose(handA).pose;
+            const poseB = classifyHandPose(handB).pose;
+            const detectedPairPose = poseA === "open" && poseB === "open" ? "open" : poseA === "fist" && poseB === "fist" ? "fist" : null;
+            if (hasFreshFrame && detectedPairPose && detectedPairPose !== twoHandPose) {
+                if (twoHandPoseCandidate === detectedPairPose) twoHandPoseFrames++; else { twoHandPoseCandidate = detectedPairPose; twoHandPoseFrames = 1; }
+                if (twoHandPoseFrames >= GESTURE_SETTINGS.CLUTCH_CONFIRM_FRAMES) { twoHandPose = detectedPairPose; twoHandPoseCandidate = null; twoHandPoseFrames = 0; clutchReanchor = true; }
+            } else if (!detectedPairPose) { twoHandPoseCandidate = null; twoHandPoseFrames = 0; }
             lastActiveZoomHands = [handA, handB];
             const edgeFactor = Math.min(edgeAttenuationFactor(handA), edgeAttenuationFactor(handB));
 
@@ -1122,12 +1214,30 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             const rawPairDist = Math.hypot(c1.x - c2.x, c1.y - c2.y);
             const rawAvgSize = Math.max(0.04, (palmSize(handA) + palmSize(handB)) * 0.5);
 
-            if (justTransitionedHandCount || recoveringFromTwoHandFlicker) {
-                const changed = stateMode !== "zooming" || justTransitionedHandCount;
-                stateMode = "zooming";
+            if (!previousFilteredPairDist) {
+                pairDistFilter.reset(rawPairDist);
+                previousFilteredPairDist = rawPairDist;
+                previousMid = rawMid;
+                midFilterX.reset(rawMid.x);
+                midFilterY.reset(rawMid.y);
+                lockedZoomAnchorNdc = landmarkToNdc(rawMid, { mirrored });
+            }
+
+            if (justTransitionedHandCount || recoveringFromTwoHandFlicker || clutchReanchor) {
+                if (clutchReanchor) {
+                    const d = Math.hypot(palmCenter(handA).x - palmCenter(handB).x, palmCenter(handA).y - palmCenter(handB).y);
+                    pairDistFilter.reset(d); previousFilteredPairDist = d; clutchReanchor = false;
+                }
+                const mode = twoHandPose === "fist" ? "zoom-paused" : "zooming";
+                const changed = stateMode !== mode || justTransitionedHandCount;
+                stateMode = mode;
                 const amt = updateAutoRotateRamp(false, dt);
+                if (justTransitionedHandCount) {
+                    seedTwoHandSession(handA, handB);
+                    if (twoHandPose === "open") clutchReanchor = false;
+                }
                 return {
-                    mode: "zooming",
+                    mode: twoHandPose === "fist" ? "zoom-paused" : "zooming",
                     changed,
                     handCount: 2,
                     activeHands: [handA, handB],
@@ -1152,6 +1262,13 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     autoRotateAmount: amt,
                     gestures
                 };
+            }
+
+            if (twoHandPose === "fist") {
+                const changed = stateMode !== "zoom-paused";
+                stateMode = "zoom-paused";
+                resyncTwoHandPairAfterFlicker(handA, handB);
+                return { mode: "zoom-paused", changed, handCount: 2, activeHands: [handA, handB], inGracePeriod: false, reentryStabilizing: false, edgeFactor, rotationX: 0, rotationY: 0, panDeltaX: 0, panDeltaY: 0, zoomFactor: 1, zoomRatio: 1, zoomIgnored: true, pinchRatio: 1, fistRatio: 1, handPose: "fist", pinchMidpoint: rawMid, pinchNdc: lockedZoomAnchorNdc, twoHandsMidpoint: rawMid, zoomAnchorNdc: lockedZoomAnchorNdc, autoRotate: false, autoRotateAmount: 0, gestures };
             }
 
             // Suavizar tamaño medio de palma de referencia acotado respecto al tamaño inicial de la sesión;
@@ -1219,7 +1336,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                 // Usa diferencias de la misma señal filtrada; la escala de palma queda fijada
                 // al iniciar la sesión para que acercar manos a cámara no cancele el gesto.
                 const rawStep = filteredPairDist - previousFilteredPairDist;
-                const deltaNorm = rawStep / safePalmRef;
+                const deltaNorm = Math.max(-GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, Math.min(GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, rawStep / safePalmRef));
                 const deadZone = GESTURE_SETTINGS.ZOOM_DEAD_ZONE;
                 if (Math.abs(deltaNorm) > deadZone) {
                     // Compensación moderada de la latencia del filtro One Euro a 40 Hz.

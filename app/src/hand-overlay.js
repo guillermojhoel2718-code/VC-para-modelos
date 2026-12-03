@@ -46,6 +46,7 @@ const GESTURE_LABELS = {
     rotating: "Rotar",
     panning: "Desplazar",
     zooming: "Zoom",
+    "zoom-paused": "Zoom en pausa",
     carousel: "Carrusel",
     "one-hand": "Rotar",
     "two-hands": "Zoom"
@@ -305,7 +306,7 @@ export function createHandOverlay(canvas, video) {
         });
 
         // 2. Línea conectora naranja (#e5871b) entre centros de palma en zoom a dos manos
-        const isTwoHandZoom = mappedHands.length >= 2 && (mode === "zooming" || mode === "two-hands");
+        const isTwoHandZoom = mappedHands.length >= 2 && (mode === "zooming" || mode === "two-hands" || mode === "zoom-paused");
 
         if (isTwoHandZoom) {
             const c1 = mappedHands[0].palmCenter;
@@ -315,9 +316,10 @@ export function createHandOverlay(canvas, video) {
 
             ctx.save();
             ctx.lineCap = "round";
-            ctx.strokeStyle = "rgba(229, 135, 27, 0.92)";
+            ctx.strokeStyle = mode === "zoom-paused" ? "rgba(159, 184, 198, 0.9)" : "rgba(229, 135, 27, 0.92)";
             ctx.lineWidth = 3.2;
-            ctx.shadowColor = "#e5871b";
+            ctx.setLineDash?.(mode === "zoom-paused" ? [7, 6] : []);
+            ctx.shadowColor = mode === "zoom-paused" ? "transparent" : "#e5871b";
             ctx.shadowBlur = 10;
 
             ctx.beginPath();
@@ -330,8 +332,8 @@ export function createHandOverlay(canvas, video) {
                 ctx.save();
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, node.isMid ? 4.5 : 5.5, 0, Math.PI * 2);
-                ctx.fillStyle = "#e5871b";
-                ctx.shadowColor = "#e5871b";
+                ctx.fillStyle = mode === "zoom-paused" ? "#9fb8c6" : "#e5871b";
+                ctx.shadowColor = mode === "zoom-paused" ? "transparent" : "#e5871b";
                 ctx.shadowBlur = 8;
                 ctx.fill();
 

@@ -21,6 +21,8 @@ export function createCarousel(
   let dragStartX = 0;
   let dragDeltaX = 0;
   let lastWheelTime = 0;
+  let isAnimating = false;
+  let animationTimer = null;
 
   // Contenedor principal del carrusel
   const root = document.createElement("div");
@@ -261,10 +263,36 @@ export function createCarousel(
     nextBtn.disabled = count <= 1;
   }
 
+  function finishAnimation() {
+    isAnimating = false;
+    if (animationTimer !== null) {
+      clearTimeout(animationTimer);
+      animationTimer = null;
+    }
+  }
+
+  function onCylinderTransitionEnd(e) {
+    if (e.target === cylinder && e.propertyName === "transform") {
+      finishAnimation();
+    }
+  }
+
   function goTo(index) {
-    if (!currentItems.length) return;
+    if (!currentItems.length || isAnimating) return;
     const count = currentItems.length;
-    currentIndex = ((index % count) + count) % count;
+    const nextIndex = ((index % count) + count) % count;
+    if (nextIndex === currentIndex) return;
+
+    if (count > 1) {
+      isAnimating = true;
+      if (animationTimer !== null) {
+        clearTimeout(animationTimer);
+      }
+      // Respaldo por si transitionend no dispara (p. ej. reduced-motion o pestaña oculta)
+      animationTimer = setTimeout(finishAnimation, 550);
+    }
+
+    currentIndex = nextIndex;
     updatePositions();
   }
 
@@ -287,6 +315,7 @@ export function createCarousel(
   }
 
   function setItems(newItems) {
+    finishAnimation();
     currentItems = Array.isArray(newItems) ? [...newItems] : [];
     currentIndex = 0;
     buildCards();
@@ -351,6 +380,7 @@ export function createCarousel(
     dragDeltaX = 0;
   }
 
+  cylinder.addEventListener("transitionend", onCylinderTransitionEnd);
   prevBtn.addEventListener("click", () => prev());
   nextBtn.addEventListener("click", () => next());
   root.addEventListener("wheel", onWheel, { passive: false });
@@ -363,6 +393,8 @@ export function createCarousel(
   buildCards();
 
   function destroy() {
+    finishAnimation();
+    cylinder.removeEventListener("transitionend", onCylinderTransitionEnd);
     root.removeEventListener("wheel", onWheel);
     root.removeEventListener("keydown", onKeyDown);
     root.removeEventListener("pointerdown", onPointerDown);

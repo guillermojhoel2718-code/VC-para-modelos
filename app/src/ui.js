@@ -95,6 +95,7 @@ export const HAND_MESSAGES = {
   panning: "Puño · desplazando",
   zooming: "2 manos · separar acerca, juntar aleja",
   carousel: "Control gestual en carrusel activo",
+  detail: "Modo detalle · mover, zoom o cerrar",
   error: "⚠ Cámara no disponible · usa el mouse"
 };
 
@@ -130,6 +131,7 @@ export function initUI({
   onResetCamera = () => {},
   onReturnToModel = () => {},
   onSectionChange = () => {},
+  onDetailChange = () => {},
   onLoadSpeckle = () => {},
   speckleModels = [],
   onLoadManualModel = () => {}
@@ -174,6 +176,13 @@ export function initUI({
   const closeContentBtn = document.getElementById("close-content-btn");
   const appHeading = document.getElementById("app-heading");
   const imageViewer = document.getElementById("image-viewer");
+  const imageViewerTitle = document.getElementById("image-viewer-title");
+  const imageViewerViewport = document.getElementById("image-viewer-viewport");
+  const imageViewerContent = document.getElementById("image-viewer-content");
+  const imageZoomInBtn = document.getElementById("image-zoom-in");
+  const imageZoomOutBtn = document.getElementById("image-zoom-out");
+  const imageZoomResetBtn = document.getElementById("image-zoom-reset");
+  const imageZoomLevel = document.getElementById("image-zoom-level");
 
   // Barra de estado y panel de cámara
   const status = document.getElementById("status");
@@ -184,6 +193,7 @@ export function initUI({
   const guideModeTag = document.getElementById("guide-mode-tag");
   const modelGuideGroup = document.querySelector('[data-guide-group="model"]');
   const carouselGuideGroup = document.querySelector('[data-guide-group="carousel"]');
+  const detailGuideGroup = document.querySelector('[data-guide-group="detail"]');
   const startCameraBtn = document.getElementById("start-camera");
   const ruleElements = document.querySelectorAll(".gesture-rule");
 
@@ -200,6 +210,9 @@ export function initUI({
   let isCurrentlyLoading = false;
   let activeCarousel = null;
   let activePdfViewer = null;
+  let activePdfCancel = null;
+  let activeDetailPanZoom = null;
+  let pdfjsModulePromise = null;
   let fadeOutTimeout = null;
   let lastErrorSource = null;
 
@@ -744,11 +757,257 @@ export function initUI({
   // =========================================================================
   // Catálogo Unificado: Planos (10) + Documentos (4) en un solo carrusel
   // =========================================================================
+  function getPdfJs() {
+    if (!pdfjsModulePromise) {
+      pdfjsModulePromise = Promise.all([
+        import("pdfjs-dist"),
+        import("pdfjs-dist/build/pdf.worker.min.mjs?url")
+      ]).then(([pdfjsLib, workerMod]) => {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+        return pdfjsLib;
+      });
+    }
+    return pdfjsModulePromise;
+  }
+
+  function createDetailPanZoom({ viewport, content, zoomLabel = null, alignTopOnOverflow = false } = {}) {
+    if (!viewport || !content) return null;
+
+    const MIN_SCALE = 1;
+    const MAX_SCALE = 8;
+    let scale = 1;
+    let tx = 0;
+    let ty = 0;
+    let baseW = 0;
+    let baseH = 0;
+    let explicitSize = false;
+    let isDragging = false;
+    let lastX = 0;
+    let lastY = 0;
+
+    function clamp(val, min, max) {
+      return Math.min(max, Math.max(min, val));
+    }
+
+    function measureContent() {
+      if (!explicitSize) {
+        baseW = content.offsetWidth || viewport.clientWidth || 1;
+        baseH = content.offsetHeight || viewport.clientHeight || 1;
+      }
+    }
+
+    function clampPan() {
+      const vw = viewport.clientWidth || 1;
+      const vh = viewport.clientHeight || 1;
+      const scaledW = baseW * scale;
+      const scaledH = baseH * scale;
+
+      if (scaledW <= vw) {
+        tx = (vw - scaledW) / 2;
+      } else {
+        tx = clamp(tx, vw - scaledW, 0);
+      }
+
+      if (scaledH <= vh) {
+        ty = (vh - scaledH) / 2;
+      } else {
+        ty = clamp(ty, vh - scaledH, 0);
+      }
+    }
+
+    function apply() {
+      content.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${scale.toFixed(4)})`;
+      if (zoomLabel) {
+        zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+      }
+    }
+
+    function reset() {
+      scale = 1;
+      measureContent();
+      const vw = viewport.clientWidth || 1;
+      const vh = viewport.clientHeight || 1;
+      tx = (vw - baseW) / 2;
+      ty = alignTopOnOverflow && baseH > vh ? 0 : (vh - baseH) / 2;
+      clampPan();
+      apply();
+    }
+
+    function refreshBounds() {
+      measureContent();
+      clampPan();
+      apply();
+    }
+
+    function setBaseSize(w, h) {
+      explicitSize = true;
+      baseW = Math.max(1, Number(w) || 1);
+      baseH = Math.max(1, Number(h) || 1);
+    }
+
+    function zoomBy(factor, normX = 0.5, normY = 0.5) {
+      if (!Number.isFinite(factor) || factor <= 0) return;
+      measureContent();
+      const vw = viewport.clientWidth || 1;
+      const vh = viewport.clientHeight || 1;
+      const nx = clamp(Number.isFinite(normX) ? normX : 0.5, 0, 1);
+      const ny = clamp(Number.isFinite(normY) ? normY : 0.5, 0, 1);
+
+      const px = nx * vw;
+      const py = ny * vh;
+      const cx = (px - tx) / scale;
+      const cy = (py - ty) / scale;
+
+      const nextScale = clamp(scale * factor, MIN_SCALE, MAX_SCALE);
+      tx = px - cx * nextScale;
+      ty = py - cy * nextScale;
+      scale = nextScale;
+      clampPan();
+      apply();
+    }
+
+    function panByFraction(dxFrac, dyFrac) {
+      measureContent();
+      const vw = viewport.clientWidth || 1;
+      const vh = viewport.clientHeight || 1;
+      const dx = (Number.isFinite(dxFrac) ? dxFrac : 0) * vw;
+      const dy = (Number.isFinite(dyFrac) ? dyFrac : 0) * vh;
+      tx += dx;
+      ty += dy;
+      clampPan();
+      apply();
+    }
+
+    function onWheel(e) {
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const nx = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const ny = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      zoomBy(factor, nx, ny);
+    }
+
+    function onPointerDown(e) {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      isDragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      viewport.classList.add("is-dragging");
+      viewport.setPointerCapture?.(e.pointerId);
+    }
+
+    function onPointerMove(e) {
+      if (!isDragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      tx += dx;
+      ty += dy;
+      clampPan();
+      apply();
+    }
+
+    function onPointerUp(e) {
+      if (!isDragging) return;
+      isDragging = false;
+      viewport.classList.remove("is-dragging");
+      viewport.releasePointerCapture?.(e.pointerId);
+    }
+
+    function onDoubleClick(e) {
+      if (scale > 1.05) {
+        reset();
+      } else {
+        const rect = viewport.getBoundingClientRect();
+        const nx = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+        const ny = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+        zoomBy(2.5, nx, ny);
+      }
+    }
+
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    viewport.addEventListener("pointerdown", onPointerDown);
+    viewport.addEventListener("pointermove", onPointerMove);
+    viewport.addEventListener("pointerup", onPointerUp);
+    viewport.addEventListener("pointercancel", onPointerUp);
+    viewport.addEventListener("dblclick", onDoubleClick);
+
+    reset();
+
+    function destroy() {
+      viewport.removeEventListener("wheel", onWheel);
+      viewport.removeEventListener("pointerdown", onPointerDown);
+      viewport.removeEventListener("pointermove", onPointerMove);
+      viewport.removeEventListener("pointerup", onPointerUp);
+      viewport.removeEventListener("pointercancel", onPointerUp);
+      viewport.removeEventListener("dblclick", onDoubleClick);
+      viewport.classList.remove("is-dragging");
+      content.style.transform = "";
+    }
+
+    return {
+      reset,
+      refreshBounds,
+      setBaseSize,
+      zoomBy,
+      panByFraction,
+      destroy,
+      getState: () => ({ scale, tx, ty, baseW, baseH })
+    };
+  }
+
+  function syncGuideGroups(mode) {
+    if (guideModeTag) {
+      if (mode === "detail") guideModeTag.textContent = "MODO DETALLE";
+      else if (mode === "carousel") guideModeTag.textContent = "MODO CARRUSEL";
+      else guideModeTag.textContent = "MODO 3D";
+    }
+    if (modelGuideGroup) modelGuideGroup.hidden = mode !== "model";
+    if (carouselGuideGroup) carouselGuideGroup.hidden = mode !== "carousel";
+    if (detailGuideGroup) detailGuideGroup.hidden = mode !== "detail";
+  }
+
+  function syncDetailModeUI(isOpen) {
+    const mode = isOpen ? "detail" : (currentSection === "documentacion" ? "carousel" : "model");
+    syncGuideGroups(mode);
+    onDetailChange(Boolean(isOpen));
+  }
+
+  function clearActiveDetailPanZoom() {
+    if (activeDetailPanZoom) {
+      activeDetailPanZoom.destroy();
+      activeDetailPanZoom = null;
+    }
+  }
+
   function clearActivePdfViewer() {
+    if (activePdfCancel) {
+      activePdfCancel();
+      activePdfCancel = null;
+    }
     if (activePdfViewer) {
+      clearActiveDetailPanZoom();
       activePdfViewer.remove();
       activePdfViewer = null;
     }
+  }
+
+  function closeDetail() {
+    let closed = false;
+    if (imageViewer?.open) {
+      imageViewer.close();
+      closed = true;
+    }
+    if (activePdfViewer) {
+      clearActivePdfViewer();
+      if (contentItems && currentSection === "documentacion") {
+        contentItems.hidden = false;
+      }
+      syncDetailModeUI(false);
+      closed = true;
+    }
+    return closed;
   }
 
   async function fetchJsonListSafe(relPath) {
@@ -882,6 +1141,9 @@ export function initUI({
     const isUploadTab = currentSection === "subir";
 
     clearActivePdfViewer();
+    if (imageViewer?.open) {
+      imageViewer.close();
+    }
     if (viewportDropOverlay) {
       viewportDropOverlay.hidden = true;
     }
@@ -902,11 +1164,7 @@ export function initUI({
     }
 
     // Modo de gestos: carrusel documental o exploración 3D.
-    if (guideModeTag) {
-      guideModeTag.textContent = isCarouselView ? "MODO CARRUSEL" : "MODO 3D";
-    }
-    if (modelGuideGroup) modelGuideGroup.hidden = isCarouselView;
-    if (carouselGuideGroup) carouselGuideGroup.hidden = !isCarouselView;
+    syncGuideGroups(isCarouselView ? "carousel" : "model");
 
     onSectionChange(currentSection);
 
@@ -992,17 +1250,58 @@ export function initUI({
     const rawFile = item.archivo || "";
     const localPath = item.url || resolveContentFileUrl(resolvedIsPlans, rawFile);
 
-    const img = imageViewer.querySelector("img");
-    if (img) {
-      img.src = localPath;
-      img.alt = item.titulo || "Plano";
+    clearActivePdfViewer();
+    clearActiveDetailPanZoom();
+
+    if (imageViewerTitle) {
+      imageViewerTitle.textContent = item.titulo || "Plano";
     }
+
+    const img = imageViewer.querySelector("img");
     imageViewer.showModal();
+
+    activeDetailPanZoom = createDetailPanZoom({
+      viewport: imageViewerViewport,
+      content: imageViewerContent,
+      zoomLabel: imageZoomLevel,
+      alignTopOnOverflow: false
+    });
+
+    const fitImageToViewport = () => {
+      if (!img || !imageViewerViewport || !activeDetailPanZoom) return;
+      const vw = imageViewerViewport.clientWidth || 1;
+      const vh = imageViewerViewport.clientHeight || 1;
+      const natW = img.naturalWidth || vw;
+      const natH = img.naturalHeight || vh;
+      const fitScale = Math.min(vw / natW, vh / natH);
+      const baseW = Math.max(1, Math.round(natW * fitScale));
+      const baseH = Math.max(1, Math.round(natH * fitScale));
+      img.style.width = `${baseW}px`;
+      img.style.height = `${baseH}px`;
+      activeDetailPanZoom.setBaseSize(baseW, baseH);
+      activeDetailPanZoom.reset();
+    };
+
+    if (img) {
+      img.style.width = "";
+      img.style.height = "";
+      img.alt = item.titulo || "Plano";
+      img.onload = () => fitImageToViewport();
+      img.src = localPath;
+      if (img.complete && img.naturalWidth > 0) {
+        fitImageToViewport();
+      }
+    }
+
+    syncDetailModeUI(true);
   }
 
   function openPdfViewer(item, isPlans = false) {
     if (!contentSection || !contentItems || !item) return;
     clearActivePdfViewer();
+    if (imageViewer?.open) {
+      imageViewer.close();
+    }
 
     const resolvedIsPlans = typeof item.isPlans === "boolean" ? item.isPlans : Boolean(isPlans);
     const rawFile = item.archivo || "";
@@ -1023,17 +1322,42 @@ export function initUI({
     const backBtn = document.createElement("button");
     backBtn.type = "button";
     backBtn.className = "button button-light";
-    backBtn.innerHTML = `← Volver al carrusel`;
-    backBtn.addEventListener("click", () => {
-      clearActivePdfViewer();
-      contentItems.hidden = false;
-    });
+    backBtn.textContent = "← Volver al carrusel";
+    backBtn.addEventListener("click", () => closeDetail());
 
     const docHeading = document.createElement("h3");
     docHeading.className = "pdf-viewer-title";
     docHeading.textContent = item.titulo;
 
     leftGroup.append(backBtn, docHeading);
+
+    const zoomControls = document.createElement("div");
+    zoomControls.className = "detail-zoom-controls";
+    zoomControls.setAttribute("role", "group");
+    zoomControls.setAttribute("aria-label", "Controles de zoom");
+
+    const zoomOutBtn = document.createElement("button");
+    zoomOutBtn.type = "button";
+    zoomOutBtn.className = "button button-light button-sm";
+    zoomOutBtn.setAttribute("aria-label", "Alejar");
+    zoomOutBtn.textContent = "−";
+
+    const zoomLevel = document.createElement("span");
+    zoomLevel.className = "detail-zoom-level";
+    zoomLevel.textContent = "100%";
+
+    const zoomInBtn = document.createElement("button");
+    zoomInBtn.type = "button";
+    zoomInBtn.className = "button button-light button-sm";
+    zoomInBtn.setAttribute("aria-label", "Acercar");
+    zoomInBtn.textContent = "+";
+
+    const zoomResetBtn = document.createElement("button");
+    zoomResetBtn.type = "button";
+    zoomResetBtn.className = "button button-light button-sm";
+    zoomResetBtn.textContent = "Ajustar";
+
+    zoomControls.append(zoomOutBtn, zoomLevel, zoomInBtn, zoomResetBtn);
 
     const rightGroup = document.createElement("div");
     rightGroup.className = "pdf-viewer-actions";
@@ -1051,37 +1375,108 @@ export function initUI({
     openNewTabLink.rel = "noopener";
     openNewTabLink.className = "button button-primary";
     openNewTabLink.textContent = "Abrir en pestaña nueva";
-    rightGroup.appendChild(openNewTabLink);
+    rightGroup.append(zoomControls, openNewTabLink);
 
     toolbar.append(leftGroup, rightGroup);
 
-    const iframe = document.createElement("iframe");
-    iframe.className = "document-frame";
-    iframe.src = localPath;
-    iframe.title = item.titulo;
+    const viewport = document.createElement("div");
+    viewport.className = "detail-panzoom-viewport";
 
-    container.append(toolbar, iframe);
+    const pagesStage = document.createElement("div");
+    pagesStage.className = "detail-panzoom-content pdf-pages-stage";
+
+    const loadingNotice = document.createElement("p");
+    loadingNotice.className = "pdf-loading-state";
+    loadingNotice.textContent = "Cargando documento PDF…";
+
+    viewport.append(pagesStage, loadingNotice);
+    container.append(toolbar, viewport);
     contentItems.hidden = true;
     contentSection.appendChild(container);
     activePdfViewer = container;
 
-    // Evitar que un archivo PDF ausente cargue index.html recursivamente en Vite SPA fallback
-    fetch(localPath, { method: "HEAD" })
-      .then((res) => {
-        if (activePdfViewer !== container) return;
-        const contentType = res.headers?.get?.("content-type") || "";
-        if (!res.ok || contentType.includes("text/html")) {
-          iframe.src = "about:blank";
-          iframe.remove();
-          const missingMsg = document.createElement("p");
-          missingMsg.className = "empty-state";
-          missingMsg.textContent = `⚠ El archivo "${rawFile}" no está disponible localmente.`;
-          container.appendChild(missingMsg);
+    activeDetailPanZoom = createDetailPanZoom({
+      viewport,
+      content: pagesStage,
+      zoomLabel: zoomLevel,
+      alignTopOnOverflow: true
+    });
+
+    zoomInBtn.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(1.25, 0.5, 0.5));
+    zoomOutBtn.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(0.8, 0.5, 0.5));
+    zoomResetBtn.addEventListener("click", () => activeDetailPanZoom?.reset?.());
+
+    syncDetailModeUI(true);
+
+    let cancelled = false;
+    let loadingTask = null;
+    activePdfCancel = () => {
+      cancelled = true;
+      try {
+        loadingTask?.destroy?.();
+      } catch {
+        // Ignorar errores al cancelar carga PDF
+      }
+    };
+
+    (async () => {
+      try {
+        const pdfjsLib = await getPdfJs();
+        if (cancelled || activePdfViewer !== container) return;
+
+        loadingTask = pdfjsLib.getDocument({ url: localPath });
+        const pdfDoc = await loadingTask.promise;
+        if (cancelled || activePdfViewer !== container) {
+          pdfDoc?.destroy?.();
+          return;
         }
-      })
-      .catch(() => {
-        // Ignorar si el protocolo no admite HEAD
-      });
+
+        loadingNotice.remove();
+        const targetDisplayWidth = Math.max(320, Math.min((viewport.clientWidth || 900) - 32, 920));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const renderMultiplier = dpr * 1.5;
+
+        for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
+          if (cancelled || activePdfViewer !== container) break;
+
+          const page = await pdfDoc.getPage(pageNum);
+          if (cancelled || activePdfViewer !== container) break;
+
+          const baseViewport = page.getViewport({ scale: 1 });
+          const displayScale = targetDisplayWidth / baseViewport.width;
+          const cssViewport = page.getViewport({ scale: displayScale });
+          const renderViewport = page.getViewport({ scale: displayScale * renderMultiplier });
+
+          const canvas = document.createElement("canvas");
+          canvas.className = "pdf-page-canvas";
+          canvas.width = Math.max(1, Math.floor(renderViewport.width));
+          canvas.height = Math.max(1, Math.floor(renderViewport.height));
+          canvas.style.width = `${Math.round(cssViewport.width)}px`;
+          canvas.style.height = `${Math.round(cssViewport.height)}px`;
+
+          const ctx = canvas.getContext("2d", { alpha: false });
+          pagesStage.appendChild(canvas);
+          await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+
+          if (cancelled || activePdfViewer !== container) break;
+
+          if (pageNum === 1) {
+            activeDetailPanZoom?.reset?.();
+          } else {
+            activeDetailPanZoom?.refreshBounds?.();
+          }
+        }
+      } catch (err) {
+        if (cancelled || activePdfViewer !== container) return;
+        console.error("Error al renderizar PDF con pdf.js:", err);
+        clearActiveDetailPanZoom();
+        viewport.remove();
+        const missingMsg = document.createElement("p");
+        missingMsg.className = "empty-state";
+        missingMsg.textContent = `⚠ El archivo "${rawFile}" no está disponible localmente.`;
+        container.appendChild(missingMsg);
+      }
+    })();
   }
 
   // =========================================================================
@@ -1113,7 +1508,21 @@ export function initUI({
     if (viewerClose) {
       viewerClose.addEventListener("click", () => imageViewer.close());
     }
+    imageZoomInBtn?.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(1.25, 0.5, 0.5));
+    imageZoomOutBtn?.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(0.8, 0.5, 0.5));
+    imageZoomResetBtn?.addEventListener("click", () => activeDetailPanZoom?.reset?.());
+    imageViewer.addEventListener("close", () => {
+      clearActiveDetailPanZoom();
+      syncDetailModeUI(false);
+    });
   }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && activePdfViewer && !imageViewer?.open) {
+      e.preventDefault();
+      closeDetail();
+    }
+  });
 
   webcam?.addEventListener("error", () => {
     if (webcam.srcObject) {
@@ -1141,10 +1550,16 @@ export function initUI({
     getCarousel: () => activeCarousel,
     openImageViewer,
     openPdfViewer,
+    closeDetail,
+    panDetail: (dx, dy) => activeDetailPanZoom?.panByFraction?.(dx, dy),
+    zoomDetail: (factor, cx, cy) => activeDetailPanZoom?.zoomBy?.(factor, cx, cy),
     nextCarousel: () => activeCarousel?.next?.(),
     prevCarousel: () => activeCarousel?.prev?.(),
     openCurrentCarousel: () => activeCarousel?.openCurrent?.(),
     isDetailOpen: () => Boolean(activePdfViewer || imageViewer?.open),
-    getMode: () => (currentSection === "documentacion" ? "carousel" : "model")
+    getMode: () => {
+      if (activePdfViewer || imageViewer?.open) return "detail";
+      return currentSection === "documentacion" ? "carousel" : "model";
+    }
   };
 }

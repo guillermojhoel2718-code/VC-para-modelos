@@ -676,6 +676,13 @@ assert.equal(state.gestures.length, 1);
 assert.equal(state.gestures[0].type, "swipe");
 assert.equal(state.gestures[0].direction, "right");
 
+state = autoGesture.update({ hands: [makeHand({ palmX: 0.7 })], deltaSeconds: 0.05 });
+assert.equal(state.gestures.filter((g) => g.type === "swipe").length, 0, "El retorno no debe disparar otro swipe");
+const slowSwipe = createGestureState({ initialMode: "carousel" });
+slowSwipe.update({ hands: [makeHand({ palmX: 0.3 })], deltaSeconds: 0.05 });
+state = slowSwipe.update({ hands: [makeHand({ palmX: 0.34 })], deltaSeconds: 0.2 });
+assert.equal(state.gestures.filter((g) => g.type === "swipe").length, 0, "El movimiento lento no debe disparar swipe");
+
 autoGesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.85 })], deltaSeconds: 0.7 });
 state = autoGesture.update({ hands: [makeHand({ palmX: 0.5, pinch: 0.28 })], deltaSeconds: 0.1 });
 assert.equal(state.gestures.length, 0);

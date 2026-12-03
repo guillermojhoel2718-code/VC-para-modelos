@@ -3,13 +3,14 @@
 ## Estado actual (actualizado 2026-12-03)
 
 - **Qué funciona:**
-  - Visor 3D con cuatro pestañas: **Complejo** (Speckle, entrada 1 de `app/public/models/speckle.json` con copia empaquetada `app/public/models/speckle/b94f356e70.glb` de 16.51 MiB, IndexedDB stale-while-revalidate y botón *Buscar actualización*), **Modelo 2** (Speckle, entrada 2 de `speckle.json`; si `url` está vacía muestra *"Vínculo de Speckle no configurado — edite app/public/models/speckle.json"*), **Subir modelo** (FBX/GLB/GLTF manual de respaldo; botón *Cargar FBX manual* desde Speckle en caso de error) y **Planos y documentos** (carrusel combinado de 14 elementos). Cada pestaña Speckle incluye una caja editable para pegar/cambiar el vínculo al vuelo (validado con `parseSpeckleUrl`, persistente en `localStorage` bajo `sanluis.speckle.url.<key>` con prioridad sobre `speckle.json`, y botón *Restablecer*).
+  - Visor 3D con cuatro pestañas: **Complejo** (Speckle, entrada 1 de `app/public/models/speckle.json` con copia empaquetada `app/public/models/speckle/b94f356e70.glb` de 16.51 MiB, IndexedDB stale-while-revalidate y botón *Buscar actualización*), **Modelo 2** (Speckle, entrada 2 de `speckle.json`; si `url` está vacía muestra *"Vínculo de Speckle no configurado — edite app/public/models/speckle.json"*), **Subir modelo** (FBX/GLB/GLTF manual de respaldo; botón *Cargar FBX manual* desde Speckle en caso de error) y **Planos y documentos** (carrusel combinado de 14 elementos con visor de planos/PDF mediante `pdfjs-dist` local, zoom 1×–8×, rueda y arrastre). Cada pestaña Speckle incluye una caja editable para pegar/cambiar el vínculo al vuelo (validado con `parseSpeckleUrl`, persistente en `localStorage` bajo `sanluis.speckle.url.<key>` con prioridad sobre `speckle.json`, y botón *Restablecer*).
   - Se retiró la pestaña *Modelo* y los GLB/FBX de ejemplo anteriores se movieron a `app/legacy-models/`.
-  - Gestos 3D: mano abierta + mover = rotar; puño cerrado + mover = desplazar (curvatura de 4 dedos, pulgar ignorado, histéresis de 3 frames); dos manos separándose/juntándose = zoom por movimiento hacia el punto medio, sin pan a dos manos.
+  - Gestos 3D: mano abierta + mover = rotar; puño cerrado + mover = desplazar (curvatura de 4 dedos, pulgar ignorado, histéresis de 3 frames); dos palmas abiertas separándose/juntándose = zoom por movimiento hacia el punto medio, sin pan a dos manos; dos puños cerrados = pausa de zoom con embrague (estado `"zoom-paused"`, overlay `"Zoom en pausa"`) y reanclaje sin saltos al reabrir las palmas.
+  - Carrusel y modo detalle: swipe recalibrado en carrusel (1 evento = 1 tarjeta, cooldown de 600 ms); modo `"detail"` en `hand-controls.js` que emite `detail-pan`, `detail-zoom` y `detail-close` hacia el visor de imágenes/PDF.
   - Calibración: `ZOOM_SENSITIVITY = 0.65`, `ZOOM_OUT_GAIN = 1.5` (alejar ~2.3× más rápido con retorno del target al centro), `PAN_GAIN = 6.75` (antes 2.7, proporcional a la distancia), zona muerta 0.004; palmas duplicadas <0.08, handedness mínimo 0.60; histéresis 3 frames para entrar a dos manos y 4 para salir.
-  - Recentrado automático suave (1 s) tras 5 s sin manos ni interacción mouse/touch (`IDLE_RECENTER_MS = 5000`); autorrotación tras 2 s sin movimiento (`speed = 0.6`), inhibida dentro de `0.3 × radio` y para modelos Speckle.
+  - Ciclo de inactividad a 2 s (`IDLE_RECENTER_MS = 2000`): tras 2 s sin manos ni interacción mouse/touch ejecuta recentrado automático suave (1 s) y al concluir activa autorrotación (`speed = 0.6`); inhibido en modos `carousel`/`detail`, durante `"zoom-paused"`, dentro de `0.3 × radio` y para modelos Speckle.
   - Zoom profundo con `minDistance = max(0.05, radio × 0.002)` y dolly-through al llegar al límite para entrar al edificio.
-  - Cargador para archivos locales sin red ni guardado; interfaz azul/naranja y aplicación 100% offline (con excepción de `app.speckle.systems` para sincronización Speckle cuando hay red).
+  - Cargador para archivos locales sin red ni guardado; interfaz azul/naranja, `portable/LEEME.txt` actualizado y aplicación 100% offline (con excepción de `app.speckle.systems` para sincronización Speckle cuando hay red).
 - **Pendiente:** prueba con webcam física real; verificación visual en navegador y video demostrativo I5.2 a cargo del usuario.
 
 ### Mapa de archivos de `app/` y propiedad por agente
@@ -17,14 +18,14 @@
 - **AG-02 (Ingeniero de interacción, interfaz y portabilidad):**
   - `app/vite.config.js` (`base: "./"`, `resolve: { dedupe: ["three"] }`)
   - `app/src/main.js` (escena, integración de pestañas Speckle, carga de sesión, `idleRecenterTimer` y autorrotación)
-  - `app/src/ui.js` (cuatro pestañas: Complejo, Modelo 2, Subir modelo y Planos y documentos; estado Speckle y guía)
+  - `app/src/ui.js` (cuatro pestañas: Complejo, Modelo 2, Subir modelo y Planos y documentos; visor PDF con `pdfjs-dist` local, zoom 1×–8×, estado Speckle y guía)
   - `app/src/ascii-fx.js` (efectos ASCII: fondo ondulante, muestreo de logo, decodificación de texto y barra de terminal)
   - `app/src/carousel.js` (carrusel 3D cilíndrico para planos y documentos)
   - `app/index.html` y `app/src/styles.css` (marcado y estilos)
   - `app/src/camera-controls.js` (OrbitControls, transiciones suaves, `recenter`, `IDLE_RECENTER_MS` y framing)
   - `app/src/idle-recenter.js` (temporizador determinista de inactividad para recentrado)
   - `app/src/model-selector.js` (normalización y helpers de modelos)
-  - `app/tools/build-portable.mjs`, `portable/**` (generación y servidor del paquete portable incluyendo `speckle.json` y `models/speckle/`)
+  - `app/tools/build-portable.mjs`, `portable/**` (generación y servidor del paquete portable incluyendo `speckle.json`, `models/speckle/` y `LEEME.txt`)
   - `app/tools/check-offline.mjs` (verificación de ausencia de CDN)
   - `app/tests/smoke-assets.test.mjs`, `app/tests/idle-recenter.test.mjs`
 - **AG-01 (Ingeniero 3D, visión y assets):**
@@ -33,8 +34,8 @@
   - `app/tools/sync-speckle.mjs` (sincronización multi-modelo desde `app/public/models/speckle.json` hacia `models/speckle/<modelId>.glb` y `<modelId>.json`; `--compress-only` optimiza copia local)
   - `app/public/models/speckle.json` y `app/public/models/speckle/` (registro de pestañas Speckle y respaldos GLB Meshopt; archivos >50 MB ignorados por Git, incluidos en portable)
   - `app/legacy-models/` (modelos FBX/GLB de ejemplo archivados fuera de `public/`)
-  - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, zoom por Raycaster hacia el punto medio entre manos, ciclo start/stop resiliente)
-  - `app/src/gesture-state.js` (máquina de estados de gestos a 1 y 2 manos, bloqueo dominante zoom/pan con histéresis, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
+  - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, modos `model`/`carousel`/`detail`, embrague de zoom con `zoom-paused` y zoom por Raycaster hacia el punto medio)
+  - `app/src/gesture-state.js` (máquina de estados de gestos a 1 y 2 manos, embrague de zoom, swipe recalibrado 600 ms, modo `detail`, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
   - `app/src/hand-overlay.js` (renderizado 2D de 1 o 2 manos y línea naranja entre palmas en zoom)
   - `app/tools/setup-assets.mjs` (descarga de modelos/WASM de MediaPipe)
   - `app/tools/convert-models.mjs` (pipeline FBX -> GLB Meshopt, soporte `--only <key>`)
@@ -48,12 +49,12 @@
 
 - `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })`:
   - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), dispose() }`.
-  - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"`.
-  - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }` y `{ type: "pinch-tap" }`.
-  - `setMode(mode)`: fija `"model"` o `"carousel"`.
-- `initUI({ models, speckleModels, initialModelKey, onSelectModel, onLoadFile, onLoadSpeckle, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:
+  - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "zoom-paused" | "carousel" | "error"`.
+  - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }`, `{ type: "pinch-tap" }`, `{ type: "detail-pan", dx, dy }`, `{ type: "detail-zoom", factor, centerX, centerY }` y `{ type: "detail-close" }`.
+  - `setMode(mode)`: fija `"model"`, `"carousel"` o `"detail"`. En `"carousel"` y `"detail"` no mueve la cámara ni activa autorrotación.
+- `initUI({ models, speckleModels, initialModelKey, onSelectModel, onLoadFile, onLoadSpeckle, onStartCamera, onResetCamera, onReturnToModel, onSectionChange, onDetailChange })`:
   - `onLoadSpeckle(url, { staleWhileRevalidate, checkUpdate })` carga copia local inmediata y solicita versión reciente en segundo plano; `setSpeckleStatus({ state, source, versionId, updatedAt, message, progress })` actualiza estado/progreso.
-  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setSpeckleStatus(...), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), isDetailOpen(), getMode() }`.
+  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setSpeckleStatus(...), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), closeDetail(), panDetail(dx, dy), zoomDetail(factor, cx, cy), isDetailOpen(), getMode() }`.
 - `loadSpeckleLocalCopy(url)` carga IndexedDB o el GLB empaquetado sin red; `loadSpeckleModel(url, { onProgress, preferCache, signal, latestVersion })` carga Parquet en vivo con Meshopt para el GLB local y persiste datos serializables en IndexedDB.
 - `app/src/speckle-loader.js`: exports `parseSpeckleUrl`, `argbToColorAndAlpha`, `unitScaleFactor`, `triangulateSpeckleFaces`, `decodeSgeoMesh`, `getLatestSpeckleVersion`, `loadSpeckleLocalCopy`, `loadSpeckleModel` y `disposeSpeckleModel`.
 - `getModelRegistry({ registryUrl, baseUrl, fetchImpl, forceReload })` / `clearModelRegistryCache()`:
@@ -118,10 +119,10 @@ Desarrollar una aplicación web local, ligera y funcional para presentar el Cent
 
 La aplicación permite:
 - Cargar y visualizar el complejo completo desde Speckle (con respaldo GLB local offline) y modelos adicionales en una segunda pestaña configurable.
-- Rotación por mouse y por gestos con una mano (MediaPipe).
-- Zoom al separar o juntar dos manos hacia el punto medio y desplazamiento (pan) con dos manos moviéndose juntas.
-- Recentrado automático suave tras 5 s sin interacción (`IDLE_RECENTER_MS`) y autorrotación tras 2 s sin manos o con la mano quieta.
-- Cuatro pestañas: Complejo (Speckle), Modelo 2 (Speckle), Subir modelo (archivos de sesión no persistentes) y Planos y documentos (carrusel combinado).
+- Rotación por mouse y por gestos con una mano abierta (MediaPipe), y desplazamiento (pan) con puño cerrado de una mano.
+- Zoom con dos palmas abiertas hacia el punto medio y embrague de pausa con dos puños cerrados (reanclaje sin saltos al reabrir).
+- Ciclo de inactividad: tras 2 s sin interacción (`IDLE_RECENTER_MS = 2000`), recentrado automático suave (1 s) seguido de autorrotación (`0.6`).
+- Cuatro pestañas: Complejo (Speckle), Modelo 2 (Speckle), Subir modelo (archivos de sesión no persistentes) y Planos y documentos (carrusel combinado con visor PDF `pdfjs-dist` local, zoom 1×–8× y gestos en modo detalle).
 - Navegación hacia planos y documentos arquitectónicos.
 - Funcionamiento 100% sin conexión a internet (con sincronización opcional contra `app.speckle.systems` cuando hay red) y paquete portable para Windows.
 

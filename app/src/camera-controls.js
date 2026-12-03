@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 export const CAMERA_DEFAULTS = {
-    IDLE_RECENTER_MS: 5000,
+    IDLE_RECENTER_MS: 2000,
     FOV: 50,
     NEAR: 0.1,
     FAR: 5000,
@@ -110,6 +110,7 @@ export function createCameraControls(camera, domElement) {
     }
 
     function getInteractionSerial() { return interactionSerial; }
+    function isTransitioning() { return Boolean(activeTransition); }
 
     /**
      * Recalcula límites de zoom (minDistance / maxDistance) y caja de desplazamiento
@@ -281,6 +282,7 @@ export function createCameraControls(camera, domElement) {
         reset,
         recenter,
         getInteractionSerial,
+        isTransitioning,
         resize,
         setInteractionEnabled,
         dispose

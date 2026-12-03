@@ -10,6 +10,7 @@ let clearRectCalled = false;
 let drawnArcs = 0;
 const segments = [];
 const recordedColors = [];
+const recordedText = [];
 let currentStrokeStyle = "";
 let lastMove = null;
 
@@ -43,7 +44,8 @@ const mockContext = {
     fill() {},
     arc() { drawnArcs++; },
     roundRect() {},
-    fillText() {},
+    fillText(text) { recordedText.push(String(text)); },
+    setLineDash(v) { this.lineDash = v; },
     translate() {},
     scale() {},
     measureText(text) { return { width: text.length * 8 }; },
@@ -121,6 +123,11 @@ assert.ok(
 );
 // Como cssMirrored es false en Node, X se espeja: 1 - 0.25 = 0.75 (960 px) y 1 - 0.75 = 0.25 (320 px)
 assert.ok(Math.abs(palmConnector.x1 - 960) < 2 && Math.abs(palmConnector.x2 - 320) < 2, "La línea naranja debe conectar exactamente los centros de palma de ambas manos");
+
+resetRecording();
+overlay.draw({ hands: [leftHand, rightHand], mode: "zoom-paused" });
+assert.ok(recordedColors.some((c) => c.includes("159, 184, 198")), "Zoom en pausa debe usar línea gris");
+assert.ok(recordedText.includes("Zoom en pausa"), "Zoom en pausa debe mostrar su etiqueta");
 
 // 7. Prueba en modo carousel con pellizco activo (conserva línea naranja de pinch-tap)
 resetRecording();

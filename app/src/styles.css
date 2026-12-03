@@ -831,7 +831,8 @@ main {
 #status[data-state="panning"] .status-dot,
 #status[data-state="zooming"] .status-dot,
 #status[data-state="two-hands"] .status-dot,
-#status[data-state="carousel"] .status-dot {
+#status[data-state="carousel"] .status-dot,
+#status[data-state="detail"] .status-dot {
   background: var(--info-blue);
   box-shadow: 0 0 8px var(--info-blue-glow);
 }
@@ -1445,12 +1446,94 @@ h2 {
   background: var(--bg-header);
 }
 
+/* Visor de detalle con Pan & Zoom (Imagen y PDF.js) */
+.detail-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: rgba(6, 20, 28, 0.55);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.25rem 0.4rem;
+}
+
+.detail-zoom-level {
+  min-width: 3.4rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--text-main);
+  user-select: none;
+}
+
+.detail-panzoom-viewport {
+  position: relative;
+  width: 100%;
+  height: min(74vh, 850px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-deep);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+.detail-panzoom-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.detail-panzoom-content {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.pdf-pages-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.pdf-page-canvas {
+  display: block;
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.pdf-loading-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
 /* Diálogo Modal de Imagen */
 .image-viewer {
   width: min(94vw, 1400px);
   max-width: none;
   max-height: 94vh;
-  padding: 1.25rem;
+  padding: 1rem 1.25rem 1.25rem;
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   background: var(--bg-surface);
@@ -1463,19 +1546,22 @@ h2 {
   backdrop-filter: blur(8px);
 }
 
+.image-viewer-viewport {
+  height: min(78vh, 860px);
+}
+
 .image-viewer img {
   display: block;
-  max-width: 100%;
-  max-height: 80vh;
-  margin: auto;
-  object-fit: contain;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .viewer-close {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  margin: 0 0 0.75rem auto;
 }
 
 .empty-state {

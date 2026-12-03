@@ -214,6 +214,22 @@
           <span class="rule-text"><strong>Pellizco rápido:</strong> abrir elemento</span>
         </div>
       </div>
+
+      <!-- Reglas para MODO DETALLE (plano o PDF abierto) -->
+      <div class="guide-group" data-guide-group="detail" hidden>
+        <div class="gesture-rule" data-rule="detail-pan">
+          <span class="rule-icon" aria-hidden="true">✊</span>
+          <span class="rule-text"><strong>Mover:</strong> desplazar vista</span>
+        </div>
+        <div class="gesture-rule" data-rule="detail-zoom">
+          <span class="rule-icon" aria-hidden="true">👐</span>
+          <span class="rule-text"><strong>2 manos:</strong> zoom hacia el centro</span>
+        </div>
+        <div class="gesture-rule" data-rule="detail-close">
+          <span class="rule-icon" aria-hidden="true">✕</span>
+          <span class="rule-text"><strong>Cerrar:</strong> volver al carrusel</span>
+        </div>
+      </div>
     </div>
 
     <div class="webcam-container">
@@ -228,10 +244,23 @@
 
   <!-- Modal para visualización ampliada de planos (imágenes) -->
   <dialog id="image-viewer" class="image-viewer" aria-label="Vista ampliada del plano">
-    <button type="button" class="button viewer-close" aria-label="Cerrar vista ampliada">
-      <span aria-hidden="true">×</span> Cerrar
-    </button>
-    <img alt="Plano ampliado">
+    <div class="detail-viewer-toolbar">
+      <h3 id="image-viewer-title" class="pdf-viewer-title">Plano</h3>
+      <div class="detail-zoom-controls" role="group" aria-label="Controles de zoom">
+        <button id="image-zoom-out" type="button" class="button button-light button-sm" aria-label="Alejar">−</button>
+        <span id="image-zoom-level" class="detail-zoom-level">100%</span>
+        <button id="image-zoom-in" type="button" class="button button-light button-sm" aria-label="Acercar">+</button>
+        <button id="image-zoom-reset" type="button" class="button button-light button-sm">Ajustar</button>
+      </div>
+      <button type="button" class="button viewer-close" aria-label="Cerrar vista ampliada">
+        <span aria-hidden="true">×</span> Cerrar
+      </button>
+    </div>
+    <div id="image-viewer-viewport" class="detail-panzoom-viewport image-viewer-viewport">
+      <div id="image-viewer-content" class="detail-panzoom-content">
+        <img alt="Plano ampliado" draggable="false">
+      </div>
+    </div>
   </dialog>
 
   <script type="module" src="./src/main.js"></script>

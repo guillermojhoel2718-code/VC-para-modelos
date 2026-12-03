@@ -72,9 +72,12 @@ function scanDirectory(dir) {
                 // XML/W3C y referencias de documentación conservadas en bundles WASM.
                 for (const rawUrl of line.match(EXTERNAL_URL_PATTERN) || []) {
                     if (/^https?:\/\/(?:www\.)?w3\.org\//i.test(rawUrl)) continue;
+                    if (/^https?:\/\/(?:www\.)?xfa\.org\/schema\//i.test(rawUrl)) continue;
+                    if (/^https?:\/\/ns\.adobe\.com\/(?:xdp|xfdf|xmpmeta)\//i.test(rawUrl)) continue;
+                    if (/^https?:\/\/(?:www\.)?apache\.org\/licenses\//i.test(rawUrl)) continue;
                     if (/\.(?:md|txt|html)(?:[?#].*)?$/i.test(rawUrl)) continue;
                     if (/^https?:\/\/(?:github\.com|developer\.mozilla\.org|webkit\.org|bugzil\.la|www\.khronos\.org|tools\.ietf\.org|en\.wikipedia\.org)\//i.test(rawUrl)) continue;
-                    if (/^https?:\/\/server\.com(?::\d+)?(?:\/|$)/i.test(rawUrl)) continue;
+                    if (/^https?:\/\/(?:server\.com|example\.com|foo\.bar)(?::\d+)?(?:[/:?#]|$)/i.test(rawUrl)) continue;
                     try {
                         const parsed = new URL(rawUrl.replace(/[),.;]+$/, ""));
                         if (parsed.protocol !== "https:" || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {

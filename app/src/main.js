@@ -1,11 +1,11 @@
-import * as THREE from "three";
+﻿import * as THREE from "three";
 import { createCamera, createCameraControls } from "./camera-controls.js";
 import * as modelLoader from "./model-loader.js";
 import * as gestureStateModule from "./gesture-state.js";
 import { createAsciiBackground } from "./ascii-fx.js";
 import { initUI, resolveEffectiveSpeckleUrl, SPECKLE_UNCONFIGURED_MESSAGE } from "./ui.js";
 import * as speckleLoader from "./speckle-loader.js";
-import { createIdleRecenterTimer } from "./idle-recenter.js";
+import { createIdleRecenterTimer, IDLE_RECENTER_MS } from "./idle-recenter.js";
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(["fbx", "glb", "gltf"]);
 const LARGE_UPLOAD_WARNING_BYTES = 150 * 1024 * 1024; // 150 MB
@@ -17,7 +17,7 @@ function getAutoRotateSettings() {
     const ramp = Number.isFinite(gs.AUTO_ROTATE_RAMP) ? gs.AUTO_ROTATE_RAMP : 2.5;
     return { delayMs, speed, ramp };
 }
-// Estado global de la aplicación
+// Estado global de la aplicaciÃ³n
 let scene = null;
 let camera = null;
 let renderer = null;
@@ -29,7 +29,7 @@ let ui = null;
 let asciiBg = null;
 
 
-// Modelos subidos temporalmente en esta sesión (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
+// Modelos subidos temporalmente en esta sesiÃ³n (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
 const sessionUploads = [];
 let sessionUploadCounter = 0;
 
@@ -47,7 +47,9 @@ let isDraggingFile = false;
 let isUserInteracting = false;
 let lastUserInteractionTime = performance.now();
 let idleAutoRotateAmount = 0;
-const idleRecenterTimer = createIdleRecenterTimer({ delayMs: 5000 });
+const idleRecenterTimer = createIdleRecenterTimer({ delayMs: IDLE_RECENTER_MS });
+let idleRecenterStarted = false;
+let handGestureState = null;
 let isPageVisible = !document.hidden;
 let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
@@ -128,13 +130,14 @@ function disposeModelSafe(modelObj) {
 }
 
 /**
- * Detiene al instante la rotación automática sin cámara y reinicia el temporizador de 2 s.
- * Solo actúa sobre OrbitControls cuando el controlador de manos NO está corriendo.
+ * Detiene al instante la rotaciÃ³n automÃ¡tica sin cÃ¡mara y reinicia el temporizador de 2 s.
+ * Solo actÃºa sobre OrbitControls cuando el controlador de manos NO estÃ¡ corriendo.
  */
 function stopIdleAutoRotateAndResetTimer() {
     lastUserInteractionTime = performance.now();
     idleAutoRotateAmount = 0;
     idleRecenterTimer.reset();
+    idleRecenterStarted = false;
     const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
     if (!handRunning && cameraControls?.controls) {
         cameraControls.controls.autoRotate = false;
@@ -180,7 +183,7 @@ function stripFileExtension(fileName) {
 }
 
 /**
- * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
+ * Resuelve una ruta de modelo contra el base URL de Vite y la ubicaciÃ³n actual
  * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
  */
 function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}) {
@@ -196,7 +199,7 @@ function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}
     activeModelKey = nextKey;
     scene.add(activeModel);
 
-    // Sincronizar límites de gestos, encuadrar cámara y recalcular límites de zoom/pan según tamaño
+    // Sincronizar lÃ­mites de gestos, encuadrar cÃ¡mara y recalcular lÃ­mites de zoom/pan segÃºn tamaÃ±o
     handController?.setObject?.(activeModel);
     if (cameraControls) {
         cameraControls.fitToObject(activeModel);
@@ -257,14 +260,14 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
     const requestId = ++currentLoadRequestId;
     isLoadingModel = true;
     stopIdleAutoRotateAndResetTimer();
-    ui?.setSpeckleStatus?.({ state: "loading", message: "Cargando modelo Speckle…", progress: 0 });
+    ui?.setSpeckleStatus?.({ state: "loading", message: "Cargando modelo Speckleï¿½?ï¿½", progress: 0 });
     try {
         if (staleWhileRevalidate) {
             let localCopy = null;
             try { localCopy = await speckleLoader.loadSpeckleLocalCopy(url); } catch { /* sin copia local */ }
             if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(localCopy?.object3d); return; }
             if (localCopy) {
-                if (!localCopy.object3d?.traverse) throw new Error("La copia local no contiene una escena válida");
+                if (!localCopy.object3d?.traverse) throw new Error("La copia local no contiene una escena vÃ¡lida");
                 activeSpeckleUrl = url;
                 activeSpeckleVersion = localCopy.versionId || null;
                 activeSpeckleMeta = { source: localCopy.source, versionId: localCopy.versionId, updatedAt: localCopy.updatedAt };
@@ -282,7 +285,7 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
             const latest = await speckleLoader.getLatestSpeckleVersion(url);
             if (requestId !== currentLoadRequestId) return;
             if (latest?.versionId === activeSpeckleVersion) {
-                ui?.setSpeckleStatus?.({ ...latest, source: "live", state: "ready", message: "El modelo ya está actualizado." });
+                ui?.setSpeckleStatus?.({ ...latest, source: "live", state: "ready", message: "El modelo ya estÃ¡ actualizado." });
                 return;
             }
             latestVersion = latest;
@@ -291,11 +294,11 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
             preferCache: false,
             latestVersion,
             onProgress: (progress) => {
-                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Cargando modelo Speckle…" });
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Cargando modelo Speckleï¿½?ï¿½" });
             }
         });
         if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(result?.object3d); return; }
-        if (!result?.object3d?.traverse) throw new Error("El cargador no devolvió una escena 3D válida");
+        if (!result?.object3d?.traverse) throw new Error("El cargador no devolviÃ³ una escena 3D vÃ¡lida");
         if (staleWhileRevalidate && activeSpeckleVersion && result.versionId === activeSpeckleVersion) {
             speckleLoader.disposeSpeckleModel(result.object3d);
             ui?.setSpeckleStatus?.({ ...result, state: "ready" });
@@ -332,11 +335,11 @@ async function refreshSpeckleInBackground(url, requestId, localCopy, targetTabKe
             ui?.setSpeckleStatus?.({ ...localCopy, state: "ready" });
             return;
         }
-        ui?.setSpeckleStatus?.({ state: "loading", message: "Nueva versión disponible, actualizando…", progress: 0 });
+        ui?.setSpeckleStatus?.({ state: "loading", message: "Nueva versiÃ³n disponible, actualizandoï¿½?ï¿½", progress: 0 });
         const updated = await speckleLoader.loadSpeckleModel(url, {
             latestVersion: latest,
             onProgress: (progress) => {
-                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Nueva versión disponible, actualizando…" });
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Nueva versiÃ³n disponible, actualizandoï¿½?ï¿½" });
             }
         });
         if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(updated?.object3d); return; }
@@ -346,17 +349,17 @@ async function refreshSpeckleInBackground(url, requestId, localCopy, targetTabKe
         applyNewActiveModel(updated.object3d, `speckle:${url}`);
         ui?.setSpeckleStatus?.({ ...updated, state: "ready" });
     } catch (error) {
-        if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ ...localCopy, state: "ready", message: `Copia local disponible; no se pudo comprobar la actualización (${error?.message || error}).` });
+        if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ ...localCopy, state: "ready", message: `Copia local disponible; no se pudo comprobar la actualizaciÃ³n (${error?.message || error}).` });
     }
 }
 
 /**
  * Procesa un archivo local (.fbx, .glb, .gltf) usando loadModelFromFile de model-loader.js,
- * lo registra en la sesión actual en memoria y lo abre inmediatamente en el visor 3D.
+ * lo registra en la sesiÃ³n actual en memoria y lo abre inmediatamente en el visor 3D.
  */
 async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
     if (!file || typeof file.name !== "string") {
-        const msg = "⚠ No se recibió ningún archivo válido.";
+        const msg = "ï¿½?ï¿½ No se recibiÃ³ ningÃºn archivo vÃ¡lido.";
         ui?.showUploadFeedback?.(msg);
         ui?.showError?.(msg, { preserveCamera: true });
         return false;
@@ -364,14 +367,14 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
     const ext = extractFileExtension(file.name);
     if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
-        const invalidMsg = `⚠ Extensión no válida (${ext ? `.${ext}` : "sin extensión"}) en "${file.name}". Solo se admiten archivos .fbx, .glb y .gltf.`;
+        const invalidMsg = `ï¿½?ï¿½ ExtensiÃ³n no vÃ¡lida (${ext ? `.${ext}` : "sin extensiÃ³n"}) en "${file.name}". Solo se admiten archivos .fbx, .glb y .gltf.`;
         ui?.showUploadFeedback?.(invalidMsg);
         ui?.showError?.(invalidMsg, { preserveCamera: true });
         return false;
     }
 
     if (file.size === 0) {
-        const emptyMsg = `⚠ El archivo "${file.name}" está vacío o corrupto (0 bytes).`;
+        const emptyMsg = `ï¿½?ï¿½ El archivo "${file.name}" estÃ¡ vacÃ­o o corrupto (0 bytes).`;
         ui?.showUploadFeedback?.(emptyMsg);
         ui?.showError?.(emptyMsg, { preserveCamera: true });
         return false;
@@ -379,7 +382,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
     const loadModelFromFile = Reflect.get(modelLoader, "loadModelFromFile");
     if (typeof loadModelFromFile !== "function") {
-        const missingExportMsg = `⚠ La función loadModelFromFile aún no está disponible en model-loader.js para abrir "${file.name}".`;
+        const missingExportMsg = `ï¿½?ï¿½ La funciÃ³n loadModelFromFile aÃºn no estÃ¡ disponible en model-loader.js para abrir "${file.name}".`;
         ui?.showUploadFeedback?.(missingExportMsg);
         ui?.showError?.(missingExportMsg, { preserveCamera: true });
         return false;
@@ -388,7 +391,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
     const isVeryLarge = file.size > LARGE_UPLOAD_WARNING_BYTES;
     const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
     if (isVeryLarge) {
-        const warnLarge = `⚠ Archivo muy grande (${sizeMB} MB > 150 MB): leyendo "${file.name}", el procesamiento puede tardar…`;
+        const warnLarge = `ï¿½?ï¿½ Archivo muy grande (${sizeMB} MB > 150 MB): leyendo "${file.name}", el procesamiento puede tardarï¿½?ï¿½`;
         ui?.showUploadFeedback?.(warnLarge);
         ui?.showError?.(warnLarge, { preserveCamera: true });
     } else {
@@ -414,7 +417,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
         const object3d = result?.object3d || result?.model;
         if (!object3d || typeof object3d.traverse !== "function") {
-            throw new Error("El archivo no devolvió una escena 3D válida");
+            throw new Error("El archivo no devolviÃ³ una escena 3D vÃ¡lida");
         }
 
         if (requestId !== currentLoadRequestId) {
@@ -454,7 +457,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
         if (isVeryLarge) {
             ui?.showUploadFeedback?.(
-                `⚠ Archivo grande (${sizeMB} MB) cargado en memoria temporal: "${file.name}".`
+                `ï¿½?ï¿½ Archivo grande (${sizeMB} MB) cargado en memoria temporal: "${file.name}".`
             );
             ui?.clearError?.({ onlyModelError: true });
         } else {
@@ -480,7 +483,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
             }
 
             const detail = error?.message || "archivo corrupto o formato no soportado";
-            const corruptMsg = `⚠ No se pudo abrir "${file.name}": ${detail}`;
+            const corruptMsg = `ï¿½?ï¿½ No se pudo abrir "${file.name}": ${detail}`;
             ui?.showUploadFeedback?.(corruptMsg);
             ui?.showError?.(corruptMsg, { preserveCamera: true });
         }
@@ -508,7 +511,7 @@ async function handleSelectSessionModel(sessionId) {
 }
 
 /**
- * Alterna el estado de la cámara entre encendida y apagada usando el contrato
+ * Alterna el estado de la cÃ¡mara entre encendida y apagada usando el contrato
  * de handController (start / stop / isRunning).
  */
 async function toggleCamera() {
@@ -550,15 +553,15 @@ async function toggleCamera() {
                 : true;
             ui?.setCameraActive?.(nowRunning);
             if (!nowRunning) {
-                ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
+                ui?.showError?.("La cÃ¡mara no estÃ¡ disponible. Puedes explorar el modelo con el mouse.");
                 stopIdleAutoRotateAndResetTimer();
             } else {
                 requestAnimationFrame(() => handleResize(getSceneContainer()));
             }
         } catch (error) {
-            console.warn("Aviso al iniciar cámara:", error);
+            console.warn("Aviso al iniciar cÃ¡mara:", error);
             ui?.setCameraActive?.(false);
-            ui?.showError?.(`Error de cámara: ${error?.message || error}`);
+            ui?.showError?.(`Error de cÃ¡mara: ${error?.message || error}`);
             stopIdleAutoRotateAndResetTimer();
         } finally {
             ui?.setCameraLoading?.(false);
@@ -606,6 +609,20 @@ function handleSectionChange(section) {
         asciiBg?.resume?.();
     } else {
         asciiBg?.pause?.();
+        stopIdleAutoRotateAndResetTimer();
+    }
+}
+
+function handleDetailChange(isOpen) {
+    const mode = isOpen ? "detail" : (ui?.getSection?.() === "documentacion" ? "carousel" : "model");
+    if (handController && typeof handController.setMode === "function") {
+        try {
+            handController.setMode(mode);
+        } catch (e) {
+            console.warn("Aviso al cambiar modo de gestos en detalle:", e);
+        }
+    }
+    if (mode !== "model") {
         stopIdleAutoRotateAndResetTimer();
     }
 }
@@ -658,6 +675,7 @@ function initUIIntegration(models, initialKey) {
             onResetCamera: () => resetCameraView(),
             onReturnToModel: () => handleReturnToModel(),
             onSectionChange: (section) => handleSectionChange(section),
+            onDetailChange: (isOpen) => handleDetailChange(isOpen),
             onLoadSpeckle: (url, options) => handleLoadSpeckle(url, options),
             speckleModels: speckleRegistry,
             onLoadManualModel: navigateToManualUpload
@@ -709,24 +727,24 @@ function initUIIntegration(models, initialKey) {
         },
         setCameraActive(active) {
             if (startCamBtn) {
-                startCamBtn.textContent = active ? "Apagar cámara" : "Activar cámara";
+                startCamBtn.textContent = active ? "Apagar cÃ¡mara" : "Activar cÃ¡mara";
                 startCamBtn.classList.toggle("is-active", Boolean(active));
             }
         },
         setCameraLoading(loading) {
             if (startCamBtn) {
                 startCamBtn.disabled = Boolean(loading);
-                if (loading) startCamBtn.textContent = "Iniciando cámara…";
+                if (loading) startCamBtn.textContent = "Iniciando cÃ¡maraï¿½?ï¿½";
             }
         },
         showError(msg, { preserveCamera = false } = {}) {
-            const text = msg && String(msg).startsWith("⚠") ? msg : `⚠ ${msg || "Cámara no disponible"}`;
+            const text = msg && String(msg).startsWith("ï¿½?ï¿½") ? msg : `ï¿½?ï¿½ ${msg || "CÃ¡mara no disponible"}`;
             if (cameraError) {
                 cameraError.hidden = false;
                 cameraError.textContent = text;
             }
             if (!preserveCamera && startCamBtn) {
-                startCamBtn.textContent = "Activar cámara";
+                startCamBtn.textContent = "Activar cÃ¡mara";
                 startCamBtn.classList.remove("is-active");
                 startCamBtn.disabled = false;
             }
@@ -740,6 +758,9 @@ function initUIIntegration(models, initialKey) {
         getSection: () => "speckle-1",
         setCatalogFilter() {},
         getCarousel: () => null,
+        closeDetail() { return false; },
+        panDetail() {},
+        zoomDetail() {},
         nextCarousel() {},
         prevCarousel() {},
         openCurrentCarousel() {},
@@ -750,7 +771,16 @@ function initUIIntegration(models, initialKey) {
 
 function handleGesture(gesture) {
     if (!gesture || typeof gesture !== "object") return;
-    if (ui?.isDetailOpen?.()) return;
+    if (ui?.isDetailOpen?.()) {
+        if (gesture.type === "detail-pan") {
+            ui?.panDetail?.(gesture.dx, gesture.dy);
+        } else if (gesture.type === "detail-zoom") {
+            ui?.zoomDetail?.(gesture.factor, gesture.centerX, gesture.centerY);
+        } else if (gesture.type === "detail-close") {
+            ui?.closeDetail?.();
+        }
+        return;
+    }
 
     if (gesture.type === "swipe") {
         if (gesture.direction === "left") {
@@ -782,6 +812,7 @@ async function initHandController() {
                     overlayCanvas,
                     onStatus: (status) => {
                         ui?.setHandStatus?.(status);
+                        handGestureState = status;
                     },
                     onGesture: handleGesture
                 });
@@ -802,7 +833,7 @@ async function initHandController() {
             }
         } catch (error) {
             lastHandControllerInitError = error;
-            console.error("hand-controls.js no disponible o falló al inicializar:", error);
+            console.error("hand-controls.js no disponible o fallÃ³ al inicializar:", error);
         } finally {
             handControllerInitPromise = null;
         }
@@ -839,7 +870,7 @@ function renderLoop(now) {
     const handsDetected = Boolean(handController?.isHandDetected?.());
 
     // Actualizar controlador de manos con try/catch: un error de gestos nunca
-    // debe detener el loop de renderizado ni la navegación con el mouse.
+    // debe detener el loop de renderizado ni la navegaciÃ³n con el mouse.
     if (handController) {
         try {
             handController.update(deltaSeconds);
@@ -848,33 +879,31 @@ function renderLoop(now) {
         }
     }
 
-    const idleEligible = !handsDetected && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
+    const pausedZoom = handsDetected && (handGestureState?.state === "zoom-paused" || (handGestureState?.state === "zooming" && /pausa/i.test(handGestureState?.message || "")));
+
+    const stillOneHand = false;
+    const idleEligible = (!handsDetected || stillOneHand || handGestureState?.state === "rotating") && !pausedZoom && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
         activeModel && (ui?.getMode?.() || "model") === "model";
     if (idleEligible && idleRecenterTimer.update(deltaSeconds)) {
         cameraControls?.recenter?.({ duration: 1 });
-        // El temporizador no vuelve a disparar hasta la siguiente interacción.
-    } else if (!idleEligible) idleRecenterTimer.reset();
+        idleRecenterStarted = true;
+    } else if (!idleEligible) {
+        idleRecenterTimer.reset();
+        idleRecenterStarted = false;
+    }
 
-    // Autorrotación a 2 s sin cámara: cuando handController está encendido, AG-01 gobierna controls.autoRotate
-    if (!handRunning && cameraControls?.controls) {
-        const { delayMs, speed, ramp } = getAutoRotateSettings();
+    // La autorrotaciï¿½n empieza al concluir el recentrado de inactividad.
+    if (cameraControls?.controls) {
+        const { speed, ramp } = getAutoRotateSettings();
         const isModelView = (ui?.getMode?.() || "model") === "model";
-        const isInhibited =
-            isUserInteracting ||
-            isLoadingModel ||
-            isDraggingFile ||
-            !activeModel ||
-            !isModelView ||
-            activeModelSource === "speckle" ||
-            (camera.position.distanceTo(cameraControls.controls.target) < (cameraControls.getBounds?.()?.radius || 1) * 0.3 &&
-                !idleRecenterTimer.fired);
+        const isInhibited = isUserInteracting || isLoadingModel || isDraggingFile ||
+            !activeModel || !isModelView || pausedZoom;
 
         if (isInhibited) {
-            lastUserInteractionTime = now;
             idleAutoRotateAmount = 0;
             cameraControls.controls.autoRotate = false;
             cameraControls.controls.autoRotateSpeed = 0;
-        } else if (now - lastUserInteractionTime >= delayMs) {
+        } else if (idleRecenterStarted && idleRecenterTimer.fired && !cameraControls.isTransitioning?.()) {
             const smoothFactor = 1 - Math.exp(-ramp * deltaSeconds);
             idleAutoRotateAmount = Math.min(1, idleAutoRotateAmount + (1 - idleAutoRotateAmount) * smoothFactor);
             cameraControls.controls.autoRotate = idleAutoRotateAmount > 0.001;
@@ -885,7 +914,6 @@ function renderLoop(now) {
             cameraControls.controls.autoRotateSpeed = 0;
         }
     }
-
     cameraControls?.update(deltaSeconds);
     renderer.render(scene, camera);
 
@@ -928,12 +956,12 @@ async function init() {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
-    // Inicializar el fondo ASCII sutil detrás del canvas WebGL
+    // Inicializar el fondo ASCII sutil detrÃ¡s del canvas WebGL
     asciiBg = createAsciiBackground(container);
 
     cameraControls = createCameraControls(camera, renderer.domElement);
 
-    // Eventos start/end de OrbitControls + entradas de mouse/teclado/táctil detienen autorrotación al instante
+    // Eventos start/end de OrbitControls + entradas de mouse/teclado/tÃ¡ctil detienen autorrotaciÃ³n al instante
     const controls = cameraControls.controls;
     controls.addEventListener("start", () => {
         isUserInteracting = true;
@@ -953,7 +981,7 @@ async function init() {
         }
     });
 
-    // Pausa del render y del fondo ASCII cuando la pestaña está oculta
+    // Pausa del render y del fondo ASCII cuando la pestaÃ±a estÃ¡ oculta
     document.addEventListener("visibilitychange", () => {
         isPageVisible = !document.hidden;
         if (isPageVisible) {
@@ -978,7 +1006,7 @@ async function init() {
     // Sembrar respaldo inicial y cablear UI de inmediato (0 ms) sin bloquear por red
     initUIIntegration([], "speckle-centro");
 
-    // Exponer objeto de depuración desde el inicio para inspección y pruebas
+    // Exponer objeto de depuraciÃ³n desde el inicio para inspecciÃ³n y pruebas
     window.__APP_3D__ = {
         scene,
         camera,
@@ -1018,5 +1046,5 @@ async function init() {
 }
 
 init().catch((err) => {
-    console.error("Error crítico al inicializar la aplicación:", err);
+    console.error("Error crÃ­tico al inicializar la aplicaciÃ³n:", err);
 });

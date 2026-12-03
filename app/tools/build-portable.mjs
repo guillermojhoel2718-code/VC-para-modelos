@@ -1,4 +1,4 @@
-import fs from "node:fs";
+﻿import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
@@ -32,18 +32,18 @@ if (fs.existsSync(syncContentPath)) {
         console.warn("  [ADVERTENCIA] Error al ejecutar sync-content.mjs:", err.message);
     }
 } else {
-    console.log("\n[0/5] sync-content.mjs no presente, continuando con la compilación.");
+    console.log("\n[0/5] sync-content.mjs no presente, continuando con la compilaciÃ³n.");
 }
 
 // 1. Ejecutar vite build
-console.log("\n[1/5] Ejecutando compilación con Vite...");
+console.log("\n[1/5] Ejecutando compilaciÃ³n con Vite...");
 execSync("npx vite build", {
     cwd: appDir,
     stdio: "inherit"
 });
 
 if (!fs.existsSync(distDir)) {
-    console.error("[ERROR] No se encontró el directorio dist/ tras la compilación.");
+    console.error("[ERROR] No se encontrÃ³ el directorio dist/ tras la compilaciÃ³n.");
     process.exit(1);
 }
 
@@ -151,7 +151,7 @@ const server = http.createServer((req, res) => {
         }
         const filePath = path.normalize(path.join(STATIC_ROOT, relativePath));
 
-        // Protección contra path traversal (comparación case-insensitive para Windows)
+        // ProtecciÃ³n contra path traversal (comparaciÃ³n case-insensitive para Windows)
         if (!filePath.toLowerCase().startsWith(STATIC_ROOT.toLowerCase())) {
             res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Forbidden");
@@ -238,8 +238,8 @@ const server = http.createServer((req, res) => {
 
 server.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
-        console.error(\`[ERROR] El puerto \${PORT} ya está en uso en \${HOST}.\`);
-        console.error("Detén el proceso que está usando el puerto antes de iniciar.");
+        console.error(\`[ERROR] El puerto \${PORT} ya estÃ¡ en uso en \${HOST}.\`);
+        console.error("DetÃ©n el proceso que estÃ¡ usando el puerto antes de iniciar.");
     } else {
         console.error("Error del servidor portable:", err);
     }
@@ -309,46 +309,56 @@ pause
 fs.writeFileSync(path.join(portableDir, "iniciar.bat"), iniciarBatContent, "utf8");
 
 const leemeContent = `========================================================================
-CENTRO COMUNITARIO SAN LUIS — VISOR 3D INTERACTIVO (PORTABLE)
+CENTRO COMUNITARIO SAN LUIS ? VISOR 3D INTERACTIVO (PORTABLE)
 ========================================================================
 
-INSTRUCCIONES DE USO:
-1. Haga doble clic en el archivo "iniciar.bat".
-2. Se iniciará un servidor web local en http://127.0.0.1:5173 y se abrirá
-   automáticamente su navegador predeterminado.
-3. Para cerrar la aplicación, cierre el navegador y presione Ctrl+C en la
-   ventana de consola negra.
+INICIAR Y CERRAR
+- Haga doble clic en iniciar.bat. Se abrirï¿½ el navegador en
+  http://127.0.0.1:5173.
+- No cierre la ventana negra mientras usa la aplicaciï¿½n: mantiene activo
+  el servidor local.
+- Para salir, vuelva a la ventana negra y presione Ctrl+C.
 
-REQUISITOS:
-- Windows 10/11 con navegador web moderno (Edge, Chrome, Firefox, etc.).
-- Si la carpeta "node/" no contiene "node.exe", se requiere tener instalado
-  Node.js (https://nodejs.org/) en el sistema.
+PESTAï¿½AS
+- Complejo: modelo de Speckle con copia incluida.
+- Modelo 2: segundo modelo de Speckle; puede incluir una caja para pegar
+  el vï¿½nculo del modelo.
+- Subir modelo: cargue un archivo FBX o GLB de respaldo desde su equipo.
+- Planos y documentos: explore los archivos disponibles.
 
-INTERACCIÓN Y CONTROLES:
-- Mouse:
-  * Clic izquierdo + arrastrar: Rotar la vista del modelo.
-  * Rueda del ratón: Acercar o alejar (zoom).
-  * Clic derecho + arrastrar: Desplazar la cámara (pan).
-- Gestos con una sola mano en cámara (botón "Activar cámara"):
-  * Mano abierta + mover: Rotar el modelo.
-  * Puño cerrado + mover: Desplazar la vista (pan).
-  * Pellizco índice-pulgar: Separar acerca, juntar aleja (repetible con límites suaves).
-  * Sin mano (tras 5 s): Rotación automática suave continua.
-  * En carrusel (Planos/Documentos): Deslizar cambia tarjeta; pellizco rápido abre.
-- Navegación:
-  * "Menú ▾": Alterna dinámicamente entre los modelos 3D registrados en modelos.json, "Planos" y "Documentos".
-  * Icono "Centrar vista": Restaura la posición inicial de la cámara.
+CONTROLES DEL MODELO
+- Mouse: clic izquierdo y arrastrar para rotar; rueda para acercar o alejar;
+  clic derecho y arrastrar para desplazar.
+- Una mano abierta y moverla: rotar.
+- Cerrar el puï¿½o y mover la mano: desplazar.
+- Dos manos abiertas: separarlas para acercar y juntarlas para alejar.
+- Dos puï¿½os: pausar el zoom para reacomodar las manos.
+- Tras 2 segundos sin interacciï¿½n, la cï¿½mara se centra suavemente y comienza
+  a girar.
 
-FUNCIONAMIENTO OFFLINE:
-Esta aplicación es 100% autónoma. No requiere conexión a internet.
-Todos los recursos (modelos 3D, librerías, scripts y estilos) se encuentran
-alojados localmente en la carpeta "app/".
+CONTROLES DE PLANOS Y DOCUMENTOS
+- Deslizar cambia de tarjeta; pellizcar abre la tarjeta.
+- Dentro de un plano, cerrar el puï¿½o y mover la mano desplaza la vista.
+- Usar dos manos permite acercar y alejar.
+- Deslizar hacia abajo cierra el plano.
+
+CON Y SIN INTERNET
+- La copia incluida del Complejo funciona sin internet.
+- Con internet, use ï¿½Buscar actualizaciï¿½nï¿½ para consultar una versiï¿½n reciente.
+- Un vï¿½nculo pegado en la caja de Speckle se guarda solo en ese navegador.
+  Para incluir un modelo en el paquete: configure speckle.json y ejecute
+  npm run sync-speckle y despuï¿½s npm run build:portable.
+
+REQUISITOS
+- Windows 10/11 y un navegador moderno.
+- Si portable/node/ no contiene node.exe, se requiere Node.js 18 o superior
+  instalado en el sistema.
 `;
 
 fs.writeFileSync(path.join(portableDir, "LEEME.txt"), leemeContent, "utf8");
 console.log("  portable/iniciar.bat y portable/LEEME.txt generados.");
 
-// 5. Opción --with-node
+// 5. OpciÃ³n --with-node
 if (withNode) {
     console.log("\n[5/5] Copiando Node.js a portable/node/ ...");
     fs.mkdirSync(portableNodeDir, { recursive: true });
@@ -357,7 +367,7 @@ if (withNode) {
     fs.copyFileSync(nodeExecutable, targetNodeExe);
     console.log(`  Copiado: ${nodeExecutable} -> ${targetNodeExe}`);
 } else {
-    console.log("\n[5/5] Modo sin --with-node (se usará el node del sistema o el existente en portable/node).");
+    console.log("\n[5/5] Modo sin --with-node (se usarÃ¡ el node del sistema o el existente en portable/node).");
 }
 
 console.log("\n==================================================");

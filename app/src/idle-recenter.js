@@ -1,5 +1,7 @@
 /** Temporizador acumulativo y reiniciable para recentrado por inactividad. */
-export function createIdleRecenterTimer({ delayMs = 5000 } = {}) {
+export const IDLE_RECENTER_MS = 2000;
+
+export function createIdleRecenterTimer({ delayMs = IDLE_RECENTER_MS } = {}) {
     let elapsed = 0;
     let fired = false;
     return {

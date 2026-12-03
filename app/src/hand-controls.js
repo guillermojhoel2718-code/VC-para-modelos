@@ -8,6 +8,8 @@
  *   - Métodos retornados:
  *     { start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(),
  *       setMode(mode), getMode(), dispatchGesture(g), dispose() }
+ * - mode "detail": no mueve la cámara; emite detail-pan {dx,dy} (fracción de viewport),
+ *   detail-zoom {factor,centerX,centerY} (factor por frame, centro 0..1) y detail-close.
  *
  * ESTADOS DE onStatus:
  * - "idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"
@@ -593,7 +595,7 @@ export async function createHandController({
     function setMode(mode) {
         gesture.setMode(mode);
         resetZoomSession();
-        if (mode === "carousel" && controls) {
+        if ((mode === "carousel" || mode === "detail") && controls) {
             controls.autoRotate = false;
             autoRotateAmount = 0;
         }
@@ -673,7 +675,6 @@ export async function createHandController({
                 hasFreshFrame: didRunDetection
             });
             activeHandCount = state.handCount || 0;
-
             const visibleHands = Array.isArray(state.activeHands) && state.activeHands.length > 0
                 ? state.activeHands
                 : [];
@@ -696,17 +697,20 @@ export async function createHandController({
                 rotating: ["rotating", "1 mano abierta: mueve para rotar el modelo"],
                 panning: ["panning", "1 mano cerrada (puño): mueve para desplazar"],
                 zooming: ["zooming", "2 manos: separa para acercar, junta para alejar"],
+                "zoom-paused": ["zoom-paused", "Zoom en pausa: abre ambas manos para continuar"],
                 carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"]
             };
 
             if (landmarker && statusState !== "error") {
                 if (!(state.mode === "no-hand" && state.inGracePeriod)) {
-                    const reportData = statusMap[state.mode] || ["no-hand", "Sin mano detectada"];
+                    const reportData = (state.mode === "zooming" || state.mode === "zoom-paused")
+                        ? [state.mode, state.mode === "zoom-paused" ? "Zoom en pausa" : "Dos manos abiertas: zoom enganchado"]
+                        : (statusMap[state.mode] || ["no-hand", "Sin mano detectada"]);
                     report(reportData[0], reportData[1]);
                 }
             }
 
-            if (gesture.getMode() === "carousel") {
+            if (gesture.getMode() === "carousel" || gesture.getMode() === "detail") {
                 if (controls) {
                     controls.autoRotate = false;
                 }
