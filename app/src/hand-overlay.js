@@ -45,11 +45,11 @@ const HAND_THEMES = [
 const GESTURE_LABELS = {
     rotating: "Rotar",
     panning: "Desplazar",
-    zooming: "Zoom",
+    zooming: "Zoom · dos puños",
     "zoom-paused": "Zoom en pausa",
     carousel: "Carrusel",
     "one-hand": "Rotar",
-    "two-hands": "Zoom"
+    "two-hands": "Zoom · dos puños"
 };
 
 /**

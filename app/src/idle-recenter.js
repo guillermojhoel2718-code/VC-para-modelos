@@ -7,7 +7,7 @@ export const IDLE_SECONDS_STORAGE_KEY = "sanluis.idleSeconds";
 
 export function normalizeIdleSeconds(value) {
     if (value === 0 || value === "0" || value === false) return 0;
-    const num = typeof value === "number" ? value : Number.parseFloat(String(value ?? "").trim());
+    const num = typeof value === "number" ? value : Number(String(value ?? "").trim().replace(",", "."));
     if (!Number.isFinite(num)) return IDLE_SECONDS_DEFAULT;
     if (num <= 0) return 0;
     const clamped = Math.min(IDLE_SECONDS_MAX, Math.max(IDLE_SECONDS_MIN, num));

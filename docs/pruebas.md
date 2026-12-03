@@ -430,3 +430,9 @@
 | Tests | `node tests/*.test.mjs` (los 7 archivos individualmente) | OK | gesture-state, hand-overlay, model-registry, model-upload, smoke-assets, speckle-loader y zoom-depth |
 | Recalibración webcam y recentrado | `node tests/gesture-state.test.mjs`, `node tests/zoom-depth.test.mjs`, `node tests/idle-recenter.test.mjs` | OK | Zoom IN intacto, zoom OUT asimétrico, pan One Euro y temporizador de inactividad disparado/reset comprobados en Node |
 | Inactividad solo sin manos y tiempo configurable | `node tests/*.test.mjs`, `npm run build`, `node tools/check-offline.mjs`, `npm run build:portable` y `preview_evaluate` | OK | 8 suites de pruebas en verde; en navegador con `isHandDetected = true` no recentra ni autorrota; cambio de caja a `1 s` persiste en `localStorage` (`sanluis.idleSeconds`) tras recarga; casilla *Auto* desactiva (`0`); 0 errores de consola |
+
+
+## 2026-12-03 - Cambio de embrague y caja de tiempo (CX-01)
+
+- Comprobaciones de dos punos para zoom, dos palmas para pausa/reanclaje en 3D y detalle, overlay gris punteado y coma/punto decimal en el tiempo de inactividad.
+- Ocho suites (`app/tests/*.test.mjs`), `npm run build` y `node tools/check-offline.mjs`: OK.

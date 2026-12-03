@@ -91,10 +91,10 @@ export const HAND_MESSAGES = {
   loading: "Preparando visión por computadora…",
   "no-hand": "Sin movimiento · girando automáticamente",
   "one-hand": "Mano abierta · rotando",
-  "two-hands": "2 manos · separar acerca, juntar aleja",
+  "two-hands": "2 puños · separar acerca, juntar aleja",
   rotating: "Mano abierta · rotando",
   panning: "Puño · desplazando",
-  zooming: "2 manos · separar acerca, juntar aleja",
+  zooming: "2 puños · separar acerca, juntar aleja",
   carousel: "Control gestual en carrusel activo",
   detail: "Modo detalle · mover, zoom o cerrar",
   error: "⚠ Cámara no disponible · usa el mouse"
@@ -384,6 +384,7 @@ export function initUI({
   tabButtons.forEach((tab) => tab.addEventListener("click", () => activateTab(tab.dataset.tab || "speckle-1")));
 
   tablist?.addEventListener("keydown", (e) => {
+    if (document.activeElement === idleSecondsInput || document.activeElement?.matches?.("input, textarea, select, [contenteditable=true]")) return;
     if (!tabButtons.length) return;
     const currentIdx = tabButtons.indexOf(document.activeElement);
     if (currentIdx === -1) return;
@@ -413,6 +414,7 @@ export function initUI({
   });
 
   window.addEventListener("keydown", (e) => {
+    if (document.activeElement === idleSecondsInput || document.activeElement?.matches?.("input, textarea, select, [contenteditable=true]")) return;
     if (e.key === "Escape") {
       if (imageViewer?.open) {
         imageViewer.close();
@@ -1520,28 +1522,22 @@ export function initUI({
     syncIdleControls(Number.isFinite(applied) ? applied : next);
   });
 
+  function commitIdleSeconds() {
+    const raw = idleSecondsInput?.value.trim() ?? "";
+    const parsed = raw === "" ? lastEnabledIdleSeconds : normalizeIdleSeconds(raw.replace(",", "."));
+    const applied = onIdleSecondsChange(parsed);
+    syncIdleControls(Number.isFinite(applied) ? applied : parsed);
+  }
+
   idleSecondsInput?.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape") {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitIdleSeconds();
       idleSecondsInput.blur();
     }
   });
-
-  idleSecondsInput?.addEventListener("input", () => {
-    const raw = idleSecondsInput.value.trim();
-    if (raw === "") return;
-    const parsed = Number.parseFloat(raw);
-    if (!Number.isFinite(parsed) || parsed < 0) return;
-    const applied = onIdleSecondsChange(parsed);
-    syncIdleControls(Number.isFinite(applied) ? applied : parsed, { updateInputValue: false });
-  });
-
-  idleSecondsInput?.addEventListener("change", () => {
-    const raw = idleSecondsInput.value.trim();
-    const next = raw === "" ? lastEnabledIdleSeconds : normalizeIdleSeconds(raw);
-    const applied = onIdleSecondsChange(next);
-    syncIdleControls(Number.isFinite(applied) ? applied : next);
-  });
+  idleSecondsInput?.addEventListener("blur", commitIdleSeconds);
 
   if (startCameraBtn) {
     startCameraBtn.addEventListener("click", async () => {

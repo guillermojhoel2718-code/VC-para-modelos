@@ -160,3 +160,9 @@
 - **D-041 (2026-12-03, CX-01):** Después de 5000 ms sin manos ni interacción de mouse/touch, `camera-controls.js` recentra al centro del modelo activo en 1 s con easing. La autorrotación conserva 2000 ms y puede continuar después del recentrado; una interacción cancela la transición. El temporizador aislado en `idle-recenter.js` permite pruebas deterministas.
 
 - **D-042 (2026-12-03, AG-02):** El conteo de inactividad en `main.js` y `idle-recenter.js` solo corre cuando `handController.isHandDetected()` es `false` (incluyendo la gracia de 300 ms en `hand-controls.js`). Se eliminó la activación paralela de `OrbitControls.autoRotate` en `hand-controls.js` y se añadió `cancelIdleRecenter()` en `camera-controls.js` para cancelar al instante cualquier recentrado o giro si aparece una mano. Además se incorporó el control `"Centrar y girar tras"` en `#viewport-hud` (0.5–60 s, paso 0.5, casilla *Auto* / 0 = desactivado) persistente en `localStorage` (`sanluis.idleSeconds`).
+
+
+## 2026-12-03 - Embrague de zoom y tiempo editable (CX-01)
+
+- **D-043:** El zoom a dos manos queda enganchado con dos punos cerrados; la distancia usa muneca y bases de palma (landmarks 0/5/9/17). Dos palmas abiertas pausan con estado y overlay gris punteado. El cambio de pose se reancla tras 3 frames. La misma regla aplica al detalle y preserva sensibilidad, limite por frame, gracia de 300 ms y dolly-through.
+- **D-044:** El tiempo de recentrado es un campo de texto decimal, acepta coma o punto y aplica con Enter o blur. Se normaliza a 0.5-60 s (0 desactiva), conserva Auto y persiste en `sanluis.idleSeconds`.

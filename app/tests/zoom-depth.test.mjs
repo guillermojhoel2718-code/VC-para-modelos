@@ -5,6 +5,9 @@ import { ZOOM_MIN_RADIUS_FACTOR, ZOOM_MIN_ABSOLUTE, applyDollyThrough, applyIncr
 const radius = 100;
 const minDistance = Math.max(ZOOM_MIN_ABSOLUTE, radius * ZOOM_MIN_RADIUS_FACTOR);
 assert.equal(minDistance, 0.2);
+const targetAtDepth = 10;
+assert.ok(applyIncrementalZoomTarget({ targetDistance: targetAtDepth, zoomFactor: 0.8, minDistance: 0.1, maxDistance: 100 }) < targetAtDepth, "Separar dos pu?os produce acercamiento");
+assert.ok(applyIncrementalZoomTarget({ targetDistance: targetAtDepth, zoomFactor: 1.2, minDistance: 0.1, maxDistance: 100 }) > targetAtDepth, "Juntar dos pu?os produce alejamiento");
 assert.equal(applyIncrementalZoomTarget({ targetDistance: 0.3, zoomFactor: 0.1, minDistance, maxDistance: 400 }), minDistance);
 
 const camera = { position: new THREE.Vector3(0, 0, 1), getWorldDirection(out) { return out.set(0, 0, -1); } };

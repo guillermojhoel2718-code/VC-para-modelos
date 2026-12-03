@@ -133,13 +133,14 @@ assert.ok(indexHtml.includes('id="session-models-list"'), "Falta lista de modelo
 
 assert.ok(indexHtml.includes("1 mano abierta + mover") && indexHtml.includes("rotar"), "Guía 3D debe mostrar regla de rotación con mano abierta");
 assert.ok(indexHtml.includes("1 mano cerrada + mover") && indexHtml.includes("desplazar"), "Guía 3D debe mostrar regla de desplazamiento con puño");
-assert.ok(indexHtml.includes("separar acerca / juntar aleja"), "Guía 3D debe mostrar regla de zoom con 2 manos");
+assert.ok(indexHtml.includes("separar acerca / juntar aleja"), "Guía 3D debe mostrar regla de zoom con dos puños");
 assert.ok(indexHtml.includes('id="idle-seconds-input"') && indexHtml.includes('id="idle-auto-checkbox"'), "Faltan controles de tiempo de inactividad");
+assert.ok(indexHtml.includes('type="text"') && indexHtml.includes('inputmode="decimal"'), "El tiempo de inactividad debe ser un campo de texto decimal");
 assert.ok(indexHtml.includes("guide-idle-seconds") && indexHtml.includes("giro automático"), "Guía 3D debe mostrar autorrotación configurable");
 
 assert.equal(HAND_MESSAGES.rotating, "Mano abierta · rotando");
 assert.equal(HAND_MESSAGES.panning, "Puño · desplazando");
-assert.equal(HAND_MESSAGES.zooming, "2 manos · separar acerca, juntar aleja");
+assert.equal(HAND_MESSAGES.zooming, "2 puños · separar acerca, juntar aleja");
 assert.equal(HAND_MESSAGES["no-hand"], "Sin movimiento · girando automáticamente");
 
 // 7. Validar lógica de prioridad localStorage > speckle.json y validación de links Speckle sin DOM

@@ -56,6 +56,8 @@ assert.equal(customTimer.fired, false);
 // 6. Normalización y persistencia en storage
 assert.equal(normalizeIdleSeconds(0), 0);
 assert.equal(normalizeIdleSeconds("0"), 0);
+assert.equal(normalizeIdleSeconds("3,5"), 3.5, "Acepta coma decimal en el campo de tiempo");
+assert.equal(normalizeIdleSeconds("3.5"), 3.5, "Acepta punto decimal en el campo de tiempo");
 assert.equal(normalizeIdleSeconds(0.1), 0.5);
 assert.equal(normalizeIdleSeconds(99), 60);
 assert.equal(normalizeIdleSeconds(2.74), 2.5);

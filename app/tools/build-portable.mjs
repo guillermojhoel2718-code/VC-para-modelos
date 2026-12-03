@@ -330,19 +330,20 @@ CONTROLES DEL MODELO
 - Mouse: clic izquierdo y arrastrar para rotar; rueda para acercar o alejar;
   clic derecho y arrastrar para desplazar.
 - Una mano abierta y moverla: rotar.
-- Cerrar el puï¿½o y mover la mano: desplazar.
-- Dos manos abiertas: separarlas para acercar y juntarlas para alejar.
-- Dos puï¿½os: pausar el zoom para reacomodar las manos.
+- Cerrar el puño y mover la mano: desplazar.
+- Dos puños cerrados: separarlos para acercar y juntarlos para alejar.
+- Dos palmas abiertas: pausar el zoom; cerrar ambos puños reanuda sin salto.
 - Mientras haya al menos una mano detectada (aunque esté quieta) o interacción con
   mouse/teclado, la cámara no se recentra ni gira sola.
 - Tras 2 segundos sin manos detectadas ni interacción (tiempo configurable en la
-  barra superior "Centrar y girar tras", o desactivable con la casilla "Auto" / 0),
+  campo de texto "Centrar y girar tras" (admite coma o punto; Enter/blur aplica),
+  o desactivable con la casilla "Auto" / 0),
   la cámara se centra suavemente y comienza a girar.
 
 CONTROLES DE PLANOS Y DOCUMENTOS
 - Deslizar cambia de tarjeta; pellizcar abre la tarjeta.
-- Dentro de un plano, cerrar el puï¿½o y mover la mano desplaza la vista.
-- Usar dos manos permite acercar y alejar.
+- Dentro de un plano, cerrar el puño y mover la mano desplaza la vista.
+- Dos puños cerrados acercan/alejan; dos palmas abiertas pausan el zoom.
 - Deslizar hacia abajo cierra el plano.
 
 CON Y SIN INTERNET

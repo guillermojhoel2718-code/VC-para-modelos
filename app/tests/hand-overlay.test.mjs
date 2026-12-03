@@ -13,6 +13,7 @@ const recordedColors = [];
 const recordedText = [];
 let currentStrokeStyle = "";
 let lastMove = null;
+let lastLineDash = [];
 
 function resetRecording() {
     clearRectCalled = false;
@@ -21,6 +22,7 @@ function resetRecording() {
     recordedColors.length = 0;
     currentStrokeStyle = "";
     lastMove = null;
+    lastLineDash = [];
 }
 
 const mockContext = {
@@ -45,7 +47,7 @@ const mockContext = {
     arc() { drawnArcs++; },
     roundRect() {},
     fillText(text) { recordedText.push(String(text)); },
-    setLineDash(v) { this.lineDash = v; },
+    setLineDash(v) { this.lineDash = v; lastLineDash = [...v]; },
     translate() {},
     scale() {},
     measureText(text) { return { width: text.length * 8 }; },
@@ -128,6 +130,7 @@ resetRecording();
 overlay.draw({ hands: [leftHand, rightHand], mode: "zoom-paused" });
 assert.ok(recordedColors.some((c) => c.includes("159, 184, 198")), "Zoom en pausa debe usar línea gris");
 assert.ok(recordedText.includes("Zoom en pausa"), "Zoom en pausa debe mostrar su etiqueta");
+assert.deepEqual(lastLineDash, [7, 6], "La pausa debe dibujar el conector gris punteado");
 
 // 7. Prueba en modo carousel con pellizco activo (conserva línea naranja de pinch-tap)
 resetRecording();

@@ -697,15 +697,15 @@ export async function createHandController({
                 "no-hand": ["no-hand", "Sin mano detectada"],
                 rotating: ["rotating", "1 mano abierta: mueve para rotar el modelo"],
                 panning: ["panning", "1 mano cerrada (puño): mueve para desplazar"],
-                zooming: ["zooming", "2 manos: separa para acercar, junta para alejar"],
-                "zoom-paused": ["zoom-paused", "Zoom en pausa: abre ambas manos para continuar"],
+                zooming: ["zooming", "2 puños: separa para acercar, junta para alejar"],
+                "zoom-paused": ["zoom-paused", "Zoom en pausa: cierra ambos puños para continuar"],
                 carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"]
             };
 
             if (landmarker && statusState !== "error") {
                 if (!(state.mode === "no-hand" && state.inGracePeriod)) {
                     const reportData = (state.mode === "zooming" || state.mode === "zoom-paused")
-                        ? [state.mode, state.mode === "zoom-paused" ? "Zoom en pausa" : "Dos manos abiertas: zoom enganchado"]
+                        ? [state.mode, state.mode === "zoom-paused" ? "Zoom en pausa" : "Dos puños: zoom enganchado"]
                         : (statusMap[state.mode] || ["no-hand", "Sin mano detectada"]);
                     report(reportData[0], reportData[1]);
                 }

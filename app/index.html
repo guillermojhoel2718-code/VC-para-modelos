@@ -57,10 +57,11 @@
           <input
             id="idle-seconds-input"
             class="idle-seconds-input"
-            type="number"
-            min="0"
-            max="60"
-            step="0.5"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="6"
             value="2"
             aria-label="Segundos sin manos para centrar y girar"
           >
@@ -213,7 +214,7 @@
         </div>
         <div class="gesture-rule" data-rule="zooming" data-alt-rule="two-hands">
           <span class="rule-icon" aria-hidden="true">👐</span>
-          <span class="rule-text"><strong>2 manos:</strong> separar acerca / juntar aleja</span>
+          <span class="rule-text"><strong>2 puños:</strong> separar acerca / juntar aleja; 2 palmas abiertas = pausa</span>
         </div>
         <div class="gesture-rule" data-rule="no-hand" data-alt-rule="idle">
           <span class="rule-icon" aria-hidden="true">🔄</span>
@@ -241,7 +242,7 @@
         </div>
         <div class="gesture-rule" data-rule="detail-zoom">
           <span class="rule-icon" aria-hidden="true">👐</span>
-          <span class="rule-text"><strong>2 manos:</strong> zoom hacia el centro</span>
+          <span class="rule-text"><strong>2 puños:</strong> zoom hacia el centro; 2 palmas abiertas = pausa</span>
         </div>
         <div class="gesture-rule" data-rule="detail-close">
           <span class="rule-icon" aria-hidden="true">✕</span>

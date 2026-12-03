@@ -309,8 +309,8 @@ const countGesture = createGestureState({ mirrored: true });
 countGesture.update({ hands: [makeHand({ palmX: 0.30 })], deltaSeconds: 0.025 });
 countGesture.update({ hands: [makeHand({ palmX: 0.33 })], deltaSeconds: 0.025 });
 
-const left2 = makeHand({ palmX: 0.33, palmY: 0.50 });
-const right2 = makeHand({ palmX: 0.72, palmY: 0.50 });
+const left2 = makeHand({ palmX: 0.33, palmY: 0.50, fist: true });
+const right2 = makeHand({ palmX: 0.72, palmY: 0.50, fist: true });
 
 // Frames 1 y 2 con segunda mano -> sigue en 1 mano
 assert.equal(countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 }).handCount, 1);
@@ -319,8 +319,11 @@ assert.equal(countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 }
 // Frame 3 -> entra a 2 manos sin salto
 const enter2 = countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 });
 assert.equal(enter2.handCount, 2, "Al 3er frame entra a 2 manos");
-assert.equal(enter2.mode, "zooming");
-assert.equal(enter2.zoomFactor, 1);
+assert.equal(enter2.mode, "zoom-paused", "El zoom espera 3 frames de confirmaci?n de los dos pu?os");
+assert.equal(countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 }).mode, "zoom-paused");
+const fistEngaged = countGesture.update({ hands: [left2, right2], deltaSeconds: 0.025 });
+assert.equal(fistEngaged.mode, "zooming");
+assert.equal(fistEngaged.zoomFactor, 1, "El acople inicial no debe producir salto");
 assert.equal(enter2.rotationY, 0);
 assert.equal(enter2.panDeltaX, 0);
 
@@ -334,7 +337,7 @@ for (let f = 1; f <= 3; f++) {
 
 // Reaparece la 2da mano en una posición distinta tras el parpadeo -> resincroniza sin salto
 const recover2 = countGesture.update({
-    hands: [makeHand({ palmX: 0.25, palmY: 0.50 }), makeHand({ palmX: 0.78, palmY: 0.50 })],
+    hands: [makeHand({ palmX: 0.25, palmY: 0.50, fist: true }), makeHand({ palmX: 0.78, palmY: 0.50, fist: true })],
     deltaSeconds: 0.025
 });
 assert.equal(recover2.mode, "zooming");
@@ -346,7 +349,7 @@ assert.equal(countGesture.update({ hands: [right2], deltaSeconds: 0.025 }).mode,
 assert.equal(countGesture.update({ hands: [right2], deltaSeconds: 0.025 }).mode, "zooming"); // 3
 const exitTo1 = countGesture.update({ hands: [right2], deltaSeconds: 0.025 }); // 4 -> sale a 1 mano
 assert.equal(exitTo1.handCount, 1, "Al 4to frame consecutivo con 1 mano debe transicionar a 1 mano");
-assert.equal(exitTo1.mode, "rotating");
+assert.equal(exitTo1.mode, "panning", "El pu?o restante conserva el control de desplazamiento");
 assert.equal(exitTo1.rotationX, 0, "Sin salto en rotationX al salir 2 -> 1");
 assert.equal(exitTo1.rotationY, 0, "Sin salto en rotationY al salir 2 -> 1");
 assert.equal(exitTo1.panDeltaX, 0);
@@ -357,9 +360,11 @@ assert.equal(exitTo1.zoomFactor, 1);
 // -------------------------------------------------------------
 console.log("4. Probando zoom por movimiento (separar acerca ~2.5x, juntar aleja, quieto se detiene, sin pan a 2 manos)...");
 const zoomGesture = createGestureState({ mirrored: true });
-const startL = makeHand({ palmX: 0.41, palmY: 0.50 });
-const startR = makeHand({ palmX: 0.59, palmY: 0.50 }); // Juntas: dist = 0.18
+const startL = makeHand({ palmX: 0.41, palmY: 0.50 , fist: true });
+const startR = makeHand({ palmX: 0.59, palmY: 0.50 , fist: true }); // Juntas: dist = 0.18
 
+zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
+zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
 zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
 zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
 zoomGesture.update({ hands: [startL, startR], deltaSeconds: 0.025 });
@@ -372,8 +377,8 @@ for (let i = 1; i <= 16; i++) {
     const spread = t * 0.18; // cada mano se abre 0.18 -> dist pasa de 0.18 a 0.54
     state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.41 - spread, palmY: 0.50 }),
-            makeHand({ palmX: 0.59 + spread, palmY: 0.50 })
+            makeHand({ palmX: 0.41 - spread, palmY: 0.50 , fist: true }),
+            makeHand({ palmX: 0.59 + spread, palmY: 0.50 , fist: true })
         ],
         deltaSeconds: 0.025
     });
@@ -392,8 +397,8 @@ for (let i = 1; i <= 16; i++) {
 for (let i = 0; i < 3; i++) {
     state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.23, palmY: 0.50 }),
-            makeHand({ palmX: 0.77, palmY: 0.50 })
+            makeHand({ palmX: 0.23, palmY: 0.50 , fist: true }),
+            makeHand({ palmX: 0.77, palmY: 0.50 , fist: true })
         ],
         deltaSeconds: 0.025
     });
@@ -418,8 +423,8 @@ const distWhenStopped = virtualTargetDist;
 for (let i = 0; i < 8; i++) {
     state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.23, palmY: 0.50 }),
-            makeHand({ palmX: 0.77, palmY: 0.50 })
+            makeHand({ palmX: 0.23, palmY: 0.50 , fist: true }),
+            makeHand({ palmX: 0.77, palmY: 0.50 , fist: true })
         ],
         deltaSeconds: 0.025
     });
@@ -438,8 +443,8 @@ for (let i = 1; i <= 6; i++) {
     const shiftX = i * 0.02;
     state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.23 + shiftX, palmY: 0.50 + shiftX * 0.5 }),
-            makeHand({ palmX: 0.77 + shiftX, palmY: 0.50 + shiftX * 0.5 })
+            makeHand({ palmX: 0.23 + shiftX, palmY: 0.50 + shiftX * 0.5 , fist: true }),
+            makeHand({ palmX: 0.77 + shiftX, palmY: 0.50 + shiftX * 0.5 , fist: true })
         ],
         deltaSeconds: 0.025
     });
@@ -455,14 +460,30 @@ for (let i = 1; i <= 12; i++) {
     const closeIn = (i / 12) * 0.16;
     state = zoomGesture.update({
         hands: [
-            makeHand({ palmX: 0.35 + closeIn, palmY: 0.56 }),
-            makeHand({ palmX: 0.89 - closeIn, palmY: 0.56 })
+            makeHand({ palmX: 0.35 + closeIn, palmY: 0.56 , fist: true }),
+            makeHand({ palmX: 0.89 - closeIn, palmY: 0.56 , fist: true })
         ],
         deltaSeconds: 0.025
     });
     zoomOutCumulative *= state.zoomFactor;
 }
 assert.ok(zoomOutCumulative > 1.6, `Juntar las manos debe alejar con factor acumulado > 1 (obtenido: ${zoomOutCumulative.toFixed(2)})`);
+
+// Dos palmas abiertas pausan; al cerrar ambos pu?os se reancla y el zoom retoma sin salto.
+const clutchGesture = createGestureState();
+const openPair = [makeHand({ palmX: 0.35 }), makeHand({ palmX: 0.65 })];
+for (let i = 0; i < 3; i++) state = clutchGesture.update({ hands: openPair, deltaSeconds: 0.025 });
+assert.equal(state.mode, "zoom-paused", "Dos palmas abiertas ponen el zoom en pausa");
+const fistPair = [makeHand({ palmX: 0.35, fist: true }), makeHand({ palmX: 0.65, fist: true })];
+for (let i = 0; i < 3; i++) state = clutchGesture.update({ hands: fistPair, deltaSeconds: 0.025 });
+assert.equal(state.mode, "zooming", "Dos pu?os cierran el embrague del zoom");
+assert.equal(state.zoomFactor, 1, "El reanclaje al cerrar los pu?os no provoca salto");
+const detailClutch = createGestureState({ initialMode: "detail" });
+for (let i = 0; i < 3; i++) state = detailClutch.update({ hands: openPair, deltaSeconds: 0.025, mode: "detail" });
+assert.equal(state.mode, "zoom-paused", "Dos palmas pausan el zoom del detalle");
+for (let i = 0; i < 3; i++) state = detailClutch.update({ hands: fistPair, deltaSeconds: 0.025, mode: "detail" });
+assert.equal(state.mode, "zooming", "Dos pu?os enganchan el zoom del detalle");
+assert.equal(state.gestures.length, 0, "Reanclar el zoom del detalle no emite zoom espurio");
 
 // -------------------------------------------------------------
 // 5. Independencia del tamaño de palma y no-cancelación al acercar manos a cámara
@@ -471,8 +492,8 @@ console.log("5. Probando independencia de distancia a cámara y no-cancelación 
 
 function measureZoomRun({ scaleStart, scaleEnd, distStart, distEnd }) {
     const g = createGestureState({ mirrored: true });
-    const h0L = makeHand({ palmX: 0.5 - distStart * 0.5, scale: scaleStart });
-    const h0R = makeHand({ palmX: 0.5 + distStart * 0.5, scale: scaleStart });
+    const h0L = makeHand({ palmX: 0.5 - distStart * 0.5, scale: scaleStart , fist: true });
+    const h0R = makeHand({ palmX: 0.5 + distStart * 0.5, scale: scaleStart , fist: true });
     g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
     g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
     g.update({ hands: [h0L, h0R], deltaSeconds: 0.025 });
@@ -484,8 +505,8 @@ function measureZoomRun({ scaleStart, scaleEnd, distStart, distEnd }) {
         const s = scaleStart + (scaleEnd - scaleStart) * u;
         const st = g.update({
             hands: [
-                makeHand({ palmX: 0.5 - d * 0.5, scale: s }),
-                makeHand({ palmX: 0.5 + d * 0.5, scale: s })
+                makeHand({ palmX: 0.5 - d * 0.5, scale: s , fist: true }),
+                makeHand({ palmX: 0.5 + d * 0.5, scale: s , fist: true })
             ],
             deltaSeconds: 0.025
         });
