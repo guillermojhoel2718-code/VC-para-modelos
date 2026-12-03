@@ -209,6 +209,13 @@ h1 {
   border-color: var(--line);
 }
 
+.button-sm {
+  padding: 0.34rem 0.65rem;
+  font-size: 0.76rem;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
 /* ==========================================================================
    3D Scene, Compact Model Selector & Viewport Drop Overlay
    ========================================================================== */
@@ -249,7 +256,7 @@ main {
   right: clamp(1rem, 3vw, 2.5rem);
   z-index: 5;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.65rem;
   flex-wrap: wrap;
   pointer-events: none;
@@ -440,6 +447,80 @@ main {
   background: rgba(6, 20, 28, 0.84);
   backdrop-filter: blur(7px);
   color: var(--text-main);
+}
+
+.speckle-panel { display: grid; gap: 14px; max-width: 900px; padding: 22px; border: 1px solid rgba(94, 163, 199, .35); border-radius: 14px; background: #0f2c3d; }
+.speckle-panel > label { color: #e6f0f5; font-weight: 650; }
+.speckle-load-row { display: flex; gap: 10px; }
+.speckle-model-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.speckle-status-card {
+  display: grid;
+  justify-items: start;
+  gap: 0.42rem;
+  width: min(560px, calc(100vw - 88px));
+  padding: 0.55rem 0.75rem;
+  background: rgba(10, 31, 43, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.speckle-link-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.speckle-url-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 0.34rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  color: #e6f0f5;
+  background: rgba(6, 20, 28, 0.92);
+  border: 1px solid rgba(94, 163, 199, 0.45);
+  border-radius: 6px;
+}
+.speckle-url-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+  outline: none;
+}
+.speckle-url-error {
+  margin: 0;
+  font-size: 0.74rem;
+  color: #fca5a5;
+  line-height: 1.3;
+}
+.speckle-url-help {
+  margin: 0;
+  font-size: 0.68rem;
+  color: var(--text-muted, #9fb8c7);
+  line-height: 1.3;
+  opacity: 0.88;
+}
+.speckle-url-help code {
+  font-family: var(--font-mono);
+  color: #cde3ef;
+}
+.speckle-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  width: 100%;
+}
+.speckle-status-row #speckle-status {
+  margin: 0;
+  font-size: 0.77rem;
+  color: #e6f0f5;
+}
+.speckle-status-card progress { width: min(100%, 240px); height: 8px; accent-color: #e5871b; }
+@media (max-width: 640px) {
+  .speckle-load-row { flex-direction: column; }
+  .speckle-status-card { width: calc(100vw - 74px); }
 }
 
 .upload-workspace {

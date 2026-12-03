@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 export const CAMERA_DEFAULTS = {
+    IDLE_RECENTER_MS: 5000,
     FOV: 50,
     NEAR: 0.1,
     FAR: 5000,
@@ -13,9 +14,10 @@ export const CAMERA_DEFAULTS = {
     PAN_SPEED: 0.85,
     MIN_DISTANCE: 2,
     MAX_DISTANCE: 400,
-    ZOOM_MIN_RADIUS_FACTOR: 0.35,
+    ZOOM_MIN_RADIUS_FACTOR: 0.002,
+    ZOOM_MIN_ABSOLUTE: 0.05,
     ZOOM_MAX_RADIUS_FACTOR: 4.5,
-    PAN_BOUNDS_SCALE: 1.5,
+    PAN_BOUNDS_SCALE: 3.0,
     // Limitar inclinación para evitar que la cámara cruce por debajo del terreno
     MIN_POLAR_ANGLE: 0.08,
     MAX_POLAR_ANGLE: Math.PI * 0.48
@@ -64,7 +66,11 @@ export function createCameraControls(camera, domElement) {
     let homePosition = CAMERA_DEFAULTS.INITIAL_POSITION.clone();
     let homeTarget = CAMERA_DEFAULTS.INITIAL_TARGET.clone();
     let activeTransition = null;
+    let interactionSerial = 0;
     let panBounds = null;
+    let modelRadius = 1;
+    let wheelDollyPending = false;
+    let wheelDollyFrames = 0;
 
     const clampedTargetScratch = new THREE.Vector3();
     const panDeltaScratch = new THREE.Vector3();
@@ -72,7 +78,11 @@ export function createCameraControls(camera, domElement) {
     const handleControlStart = () => {
         // Cancelar transición automática si el usuario toma control con el mouse
         activeTransition = null;
+        interactionSerial++;
     };
+
+    const handleWheel = () => { wheelDollyPending = true; wheelDollyFrames = 10; };
+    domElement.addEventListener("wheel", handleWheel, { passive: true });
 
     controls.addEventListener("start", handleControlStart);
 
@@ -80,9 +90,26 @@ export function createCameraControls(camera, domElement) {
         activeTransition = {
             endPos: endPos.clone(),
             endTarget: endTarget.clone(),
-            alpha: 0
+            alpha: 0,
+            duration: 1,
+            startPos: camera.position.clone(),
+            startTarget: controls.target.clone()
         };
     }
+
+    function recenter({ duration = 1 } = {}) {
+        if (!panBounds) return false;
+        const direction = camera.position.clone().sub(controls.target).normalize();
+        if (direction.lengthSq() < 1e-8) direction.set(0.7, 0.45, 0.7).normalize();
+        const fovRad = THREE.MathUtils.degToRad(camera.fov);
+        const fitDistance = (panBounds.radius / Math.sin(fovRad / 2)) * 1.25;
+        const center = panBounds.center.clone();
+        const pos = center.clone().addScaledVector(direction, fitDistance);
+        activeTransition = { endPos: pos, endTarget: center, alpha: 0, duration: Math.max(0.01, duration), startPos: camera.position.clone(), startTarget: controls.target.clone() };
+        return true;
+    }
+
+    function getInteractionSerial() { return interactionSerial; }
 
     /**
      * Recalcula límites de zoom (minDistance / maxDistance) y caja de desplazamiento
@@ -100,20 +127,21 @@ export function createCameraControls(camera, domElement) {
         const sphere = box.getBoundingSphere(new THREE.Sphere());
         const radius = Math.max(sphere.radius, 0.5);
 
-        controls.minDistance = Math.max(0.25, radius * CAMERA_DEFAULTS.ZOOM_MIN_RADIUS_FACTOR);
+        modelRadius = radius;
+        controls.minDistance = Math.max(CAMERA_DEFAULTS.ZOOM_MIN_ABSOLUTE, radius * CAMERA_DEFAULTS.ZOOM_MIN_RADIUS_FACTOR);
         controls.maxDistance = Math.max(
             controls.minDistance * 4,
             radius * CAMERA_DEFAULTS.ZOOM_MAX_RADIUS_FACTOR
         );
 
-        camera.near = Math.max(0.05, radius * 0.01);
+        camera.near = Math.max(0.01, Math.min(radius * 0.01, controls.minDistance * 0.5));
         camera.far = Math.max(100, radius * 20);
         camera.updateProjectionMatrix();
 
         const panScale = CAMERA_DEFAULTS.PAN_BOUNDS_SCALE;
-        const halfX = Math.max(size.x * panScale * 0.5, radius * 0.75);
-        const halfY = Math.max(size.y * panScale * 0.5, radius * 0.5);
-        const halfZ = Math.max(size.z * panScale * 0.5, radius * 0.75);
+        const halfX = Math.max(size.x * panScale * 0.5, radius * 1.5);
+        const halfY = Math.max(size.y * panScale * 0.5, radius * 1.25);
+        const halfZ = Math.max(size.z * panScale * 0.5, radius * 1.5);
 
         panBounds = {
             min: new THREE.Vector3(
@@ -146,11 +174,11 @@ export function createCameraControls(camera, domElement) {
 
     function update(dt = 0.016) {
         if (activeTransition) {
-            activeTransition.alpha = Math.min(activeTransition.alpha + dt * 2.5, 1);
+            activeTransition.alpha = Math.min(activeTransition.alpha + dt / activeTransition.duration, 1);
             const ease = 1 - Math.pow(1 - activeTransition.alpha, 3);
 
-            camera.position.lerp(activeTransition.endPos, ease * 0.22);
-            controls.target.lerp(activeTransition.endTarget, ease * 0.22);
+            camera.position.lerpVectors(activeTransition.startPos, activeTransition.endPos, ease);
+            controls.target.lerpVectors(activeTransition.startTarget, activeTransition.endTarget, ease);
 
             const posDone = camera.position.distanceTo(activeTransition.endPos) < 0.05;
             const targetDone = controls.target.distanceTo(activeTransition.endTarget) < 0.05;
@@ -162,7 +190,23 @@ export function createCameraControls(camera, domElement) {
             }
         }
 
+        const before = camera.position.distanceTo(controls.target);
         controls.update();
+        const after = camera.position.distanceTo(controls.target);
+        const zoomedInToLimit = wheelDollyFrames > 0 && after <= controls.minDistance * 1.02 && before <= controls.minDistance * 1.5;
+        if (zoomedInToLimit) {
+            const direction = new THREE.Vector3();
+            camera.getWorldDirection(direction);
+            const step = Math.min(modelRadius * 0.025, Math.max(0.02, modelRadius * 0.025));
+            camera.position.addScaledVector(direction, step);
+            controls.target.addScaledVector(direction, step);
+        }
+        if (wheelDollyFrames > 0) wheelDollyFrames--;
+        if (!wheelDollyFrames) wheelDollyPending = false;
+        const distance = camera.position.distanceTo(controls.target);
+        camera.near = THREE.MathUtils.clamp(distance * 0.01, 0.01, Math.max(0.02, modelRadius * 0.01));
+        camera.far = Math.max(CAMERA_DEFAULTS.FAR, modelRadius * 20);
+        camera.updateProjectionMatrix();
         clampPanTarget();
     }
 
@@ -224,6 +268,7 @@ export function createCameraControls(camera, domElement) {
 
     function dispose() {
         controls.removeEventListener("start", handleControlStart);
+        domElement.removeEventListener("wheel", handleWheel);
         controls.dispose();
     }
 
@@ -234,6 +279,8 @@ export function createCameraControls(camera, domElement) {
         updateBoundsFromObject,
         getBounds,
         reset,
+        recenter,
+        getInteractionSerial,
         resize,
         setInteractionEnabled,
         dispose

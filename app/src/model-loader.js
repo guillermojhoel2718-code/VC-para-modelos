@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 
-export const MODEL_REGISTRY_PATH = "models/modelos.json";
+export const MODEL_REGISTRY_PATH = "models/modelos.json"; // Compatibilidad de utilidades heredadas; la interfaz ya no consulta este registro.
 
 export const COMPLEX_MODEL_PATH = "/models/complejo/centro_san_luis_complejo_v1.fbx";
 export const EDUCATION_MODEL_PATH = "/models/educacion/educacion_detalle_v1.fbx";

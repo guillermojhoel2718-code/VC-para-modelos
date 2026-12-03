@@ -23,7 +23,8 @@ export const DETECTION_INTERVAL_MS = 25;
 export const MIN_HAND_DETECTION_CONFIDENCE = 0.65;
 export const MIN_HAND_PRESENCE_CONFIDENCE = 0.65;
 export const MIN_TRACKING_CONFIDENCE = 0.65;
-export const ZOOM_MIN_RADIUS_FACTOR = 0.35;
+export const ZOOM_MIN_RADIUS_FACTOR = 0.002;
+export const ZOOM_MIN_ABSOLUTE = 0.05;
 export const ZOOM_MAX_RADIUS_FACTOR = 4.0;
 export const PAN_BOUNDS_SCALE = 1.5;
 const MIN_POLAR_ANGLE = 0.08;
@@ -265,6 +266,19 @@ export function applyAnchoredZoomStep({
     return false;
 }
 
+/** Avanza cámara y objetivo en la dirección de vista, conservando su separación. */
+export function applyDollyThrough({ camera, target, distance, direction = null }) {
+    if (!camera || !target || !Number.isFinite(distance) || distance <= 0) return false;
+    if (![camera.position?.x, camera.position?.y, camera.position?.z, target.x, target.y, target.z].every(Number.isFinite)) return false;
+    const forward = direction?.clone?.() || new THREE.Vector3();
+    if (!direction) camera.getWorldDirection(forward);
+    if (![forward.x, forward.y, forward.z].every(Number.isFinite) || forward.lengthSq() < 1e-10) return false;
+    forward.normalize();
+    camera.position.addScaledVector(forward, distance);
+    target.addScaledVector(forward, distance);
+    return [camera.position.x, camera.position.y, camera.position.z, target.x, target.y, target.z].every(Number.isFinite);
+}
+
 /**
  * Acumula un factor exponencial incremental por frame sobre la distancia objetivo de zoom,
  * aplicando frenado cuadrático suave en el 15% extremo cercano a los límites 0,35×..4×.
@@ -282,7 +296,7 @@ export function applyIncrementalZoomTarget({
         return THREE.MathUtils.clamp(targetDistance, minDistance, maxDistance);
     }
 
-    const brakeZone = Math.max(1, (maxDistance - minDistance) * 0.15);
+    const brakeZone = Math.max(minDistance * 0.2, 1e-5);
     let brakeFactor = 1.0;
 
     if (zoomFactor < 1 && targetDistance < minDistance + brakeZone) {
@@ -315,7 +329,7 @@ export function computeZoomStepDistance({
     }
 
     const rawTargetDist = refDistance * zoomFactor;
-    const brakeZone = Math.max(1, (maxDistance - minDistance) * 0.15);
+    const brakeZone = Math.max(minDistance * 0.2, 1e-5);
     let brakeFactor = 1.0;
 
     if (rawTargetDist < currentDistance && currentDistance < minDistance + brakeZone) {
@@ -394,6 +408,8 @@ export async function createHandController({
         minDistance: 2,
         maxDistance: 400
     };
+    let activeModelRadius = 1;
+    function radiusForDolly() { return activeModelRadius; }
 
     function updateBounds(targetObject) {
         if (!targetObject) return;
@@ -405,6 +421,7 @@ export async function createHandController({
             const size = box.getSize(new THREE.Vector3());
             const sphere = box.getBoundingSphere(new THREE.Sphere());
             const radius = Math.max(1, sphere.radius);
+            activeModelRadius = radius;
 
             const halfPan = size.clone().multiplyScalar(PAN_BOUNDS_SCALE * 0.5);
             halfPan.x = Math.max(halfPan.x, 8);
@@ -414,7 +431,7 @@ export async function createHandController({
             modelBounds.minPan = center.clone().sub(halfPan);
             modelBounds.maxPan = center.clone().add(halfPan);
 
-            modelBounds.minDistance = Math.max(0.5, radius * ZOOM_MIN_RADIUS_FACTOR);
+            modelBounds.minDistance = Math.max(ZOOM_MIN_ABSOLUTE, radius * ZOOM_MIN_RADIUS_FACTOR);
             modelBounds.maxDistance = Math.max(modelBounds.minDistance + 10, radius * ZOOM_MAX_RADIUS_FACTOR);
 
             if (controls) {
@@ -652,6 +669,7 @@ export async function createHandController({
                 hands,
                 handednesses,
                 deltaSeconds: dt,
+                cameraDistance: camera.position.distanceTo(controls.target),
                 hasFreshFrame: didRunDetection
             });
             activeHandCount = state.handCount || 0;
@@ -731,7 +749,7 @@ export async function createHandController({
                     resetZoomSession();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
                     if (Number.isFinite(factor) && factor > 0 && (state.panDeltaX !== 0 || state.panDeltaY !== 0)) {
-                        const panSpeed = currentDistance * factor;
+                        const panSpeed = currentDistance * GESTURE_SETTINGS.PAN_SENSITIVITY * factor;
                         const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
                         const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
 
@@ -796,12 +814,48 @@ export async function createHandController({
                             );
                         }
                         zoomSession.wasMoving = true;
+                        let zoomFactor = state.zoomFactor;
+                        // Alejamiento logarítmico más fuerte cuando la cámara está dentro del modelo.
+                        if (zoomFactor > 1) {
+                            const depth = THREE.MathUtils.clamp(
+                                Math.log(Math.max(activeModelRadius * 0.3, currentDistance) / Math.max(modelBounds.minDistance, currentDistance)),
+                                0,
+                                4
+                            );
+                            zoomFactor = Math.pow(zoomFactor, GESTURE_SETTINGS.ZOOM_OUT_GAIN * (1 + depth));
+                        }
                         zoomSession.targetDistance = applyIncrementalZoomTarget({
                             targetDistance: zoomSession.targetDistance,
-                            zoomFactor: state.zoomFactor,
+                            zoomFactor,
                             minDistance: modelBounds.minDistance,
                             maxDistance: modelBounds.maxDistance
                         });
+                        if (state.zoomFactor < 1 && currentDistance < activeModelRadius * 0.3) {
+                            const proximity = THREE.MathUtils.clamp(1 - currentDistance / (activeModelRadius * 0.3), 0, 1);
+                            zoomSession.targetDistance = applyIncrementalZoomTarget({
+                                targetDistance: zoomSession.targetDistance,
+                                zoomFactor: Math.pow(state.zoomFactor, 1 + proximity * 2.5),
+                                minDistance: modelBounds.minDistance,
+                                maxDistance: modelBounds.maxDistance
+                            });
+                        }
+                        if (state.zoomFactor > 1) {
+                            const center = object?.getWorldPosition?.(new THREE.Vector3()) || new THREE.Vector3();
+                            const depth = THREE.MathUtils.clamp(1 - currentDistance / (activeModelRadius * 0.3), 0, 1);
+                            controls.target.lerp(center, Math.min(0.18, depth * 0.08));
+                            zoomSession.anchor?.lerp(center, Math.min(0.18, depth * 0.08));
+                        }
+                        // Al agotar el rango, cada gesto adicional se convierte en avance suave dentro del modelo.
+                        const requested = Math.max(0, -Math.log(state.zoomFactor) * radiusForDolly());
+                        if (currentDistance <= modelBounds.minDistance * 1.05 && state.zoomFactor < 1 && requested > 0) {
+                            const forward = zoomSession.anchor
+                                ? zoomSession.anchor.clone().sub(camera.position)
+                                : new THREE.Vector3();
+                            if (!zoomSession.anchor) camera.getWorldDirection(forward);
+                            const capped = Math.min(requested * 0.08, Math.max(0.02, radiusForDolly() * 0.025));
+                            applyDollyThrough({ camera, target: controls.target, distance: capped, direction: forward });
+                            zoomSession.targetDistance = modelBounds.minDistance;
+                        }
                     } else if (didRunDetection && !hasZoomDelta) {
                         zoomSession.wasMoving = false;
                     }

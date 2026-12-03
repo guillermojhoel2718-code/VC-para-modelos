@@ -16,31 +16,9 @@
 
     <nav class="toolbar" aria-label="Navegación principal">
       <div id="main-tablist" class="nav-tabs" role="tablist" aria-label="Secciones principales">
-        <button
-          id="tab-modelo"
-          class="nav-tab is-active"
-          type="button"
-          role="tab"
-          aria-selected="true"
-          aria-controls="scene"
-          tabindex="0"
-          data-tab="modelo"
-        >
-          <span class="nav-tab-label">Modelo</span>
-        </button>
-        <button
-          id="tab-subir"
-          class="nav-tab"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="upload-section"
-          tabindex="-1"
-          data-tab="subir"
-        >
-          <span class="nav-tab-label">Subir modelo</span>
-          <span id="session-upload-count" class="tab-count-badge" hidden>0</span>
-        </button>
+        <button id="tab-speckle-1" class="nav-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="scene" tabindex="0" data-tab="speckle-1"><span class="nav-tab-label">Complejo</span></button>
+        <button id="tab-speckle-2" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="scene" tabindex="-1" data-tab="speckle-2"><span class="nav-tab-label">Modelo 2</span></button>
+        <button id="tab-subir" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="upload-section" tabindex="-1" data-tab="subir"><span class="nav-tab-label">Subir modelo</span><span id="session-upload-count" class="tab-count-badge" hidden>0</span></button>
         <button
           id="tab-documentacion"
           class="nav-tab"
@@ -58,7 +36,7 @@
   </header>
 
   <main>
-    <section id="scene" class="scene-viewport" role="tabpanel" aria-labelledby="tab-modelo" aria-label="Visor 3D" aria-hidden="false">
+    <section id="scene" class="scene-viewport" role="tabpanel" aria-labelledby="tab-speckle-1" aria-label="Visor 3D" aria-hidden="false">
       <!-- Controles compactos sobre el visor en la pestaña "Modelo" -->
       <div id="viewport-hud" class="viewport-hud">
         <button id="reset-camera" class="viewport-icon-btn" type="button" title="Centrar vista" aria-label="Centrar vista">
@@ -70,21 +48,30 @@
             <line x1="19" y1="12" x2="23" y2="12"></line>
           </svg>
         </button>
-
-        <div id="model-selector-bar" class="model-selector-bar" aria-label="Selector de modelos de ejemplo">
-          <span class="selector-group-tag">EJEMPLOS</span>
-          <div id="model-menu-list" class="model-chip-list" role="group" aria-label="Modelos 3D">
-            <button type="button" class="model-chip is-active" data-model-key="complejo" aria-pressed="true">
-              <span class="model-chip-indicator" aria-hidden="true">●</span>
-              <span class="model-chip-label">Complejo</span>
-            </button>
-            <button type="button" class="model-chip" data-model-key="educacion" aria-pressed="false">
-              <span class="model-chip-indicator" aria-hidden="true">●</span>
-              <span class="model-chip-label">Edificio de Educación</span>
-            </button>
+        <div class="speckle-status-card" aria-live="polite">
+          <div class="speckle-link-bar">
+            <input
+              id="speckle-url-input"
+              class="speckle-url-input"
+              type="url"
+              placeholder="https://app.speckle.systems/projects/.../models/..."
+              aria-label="Link del modelo de Speckle"
+              spellcheck="false"
+              autocomplete="off"
+            >
+            <button id="speckle-load-url" class="button button-primary button-sm" type="button">Cargar link</button>
+            <button id="speckle-reset-url" class="button button-light button-sm" type="button" title="Restablecer al link de speckle.json">Restablecer</button>
           </div>
-          <span id="active-session-pill" class="active-session-pill" hidden></span>
+          <p id="speckle-url-error" class="speckle-url-error" role="alert" hidden></p>
+          <p class="speckle-url-help">Para incluirlo en el paquete portable sin conexión: copie el link en <code>speckle.json</code> y ejecute <code>npm run sync-speckle</code>.</p>
+          <div class="speckle-status-row">
+            <p id="speckle-status">Cargando modelo Speckle…</p>
+            <progress id="speckle-progress" max="1" value="0" hidden></progress>
+            <button id="speckle-update" class="button button-light button-sm" type="button" disabled>Buscar actualización</button>
+            <button id="speckle-manual" class="button button-primary button-sm" type="button" hidden>Cargar FBX manual</button>
+          </div>
         </div>
+        <span id="active-session-pill" class="active-session-pill" hidden></span>
       </div>
 
       <!-- Superposición visual al arrastrar un archivo directamente sobre el visor 3D -->

@@ -23,6 +23,9 @@ repo-3d-view-model/
 # Archivos sincronizados en app/public mayores a 50 MB (excluidos para GitHub)
 app/public/documentos/Memorias Estructura_Centro de Desarrollo Comunitario Integral.pdf
 
+# GLB de Speckle >50 MB: se conserva localmente y build-portable sÃ­ lo empaqueta
+app/public/models/speckle/*.glb
+
 # Logs del sistema y paquetes
 *.log
 npm-debug.log*
@@ -38,3 +41,6 @@ desktop.ini
 .env*
 .claude/settings.local.json
 
+
+# GLB heredados fuera de public/ (modelos de demostración ya no publicados)
+app/legacy-models/

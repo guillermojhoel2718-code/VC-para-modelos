@@ -1,40 +1,46 @@
 # CLAUDE.md — Web de presentación del Centro Comunitario San Luis
 
-## Estado actual (actualizado 2026-12-01)
+## Estado actual (actualizado 2026-12-03)
 
 - **Qué funciona:**
-  - Visor 3D con pestaña **Modelo** (Complejo/Educación de ejemplo), pestaña **Subir modelo** (FBX/GLB/GLTF; selección o arrastre, apertura inmediata y lista de sesión no persistente) y **Planos y documentos** (carrusel combinado de 14 elementos).
+  - Visor 3D con cuatro pestañas: **Complejo** (Speckle, entrada 1 de `app/public/models/speckle.json` con copia empaquetada `app/public/models/speckle/b94f356e70.glb` de 16.51 MiB, IndexedDB stale-while-revalidate y botón *Buscar actualización*), **Modelo 2** (Speckle, entrada 2 de `speckle.json`; si `url` está vacía muestra *"Vínculo de Speckle no configurado — edite app/public/models/speckle.json"*), **Subir modelo** (FBX/GLB/GLTF manual de respaldo; botón *Cargar FBX manual* desde Speckle en caso de error) y **Planos y documentos** (carrusel combinado de 14 elementos). Cada pestaña Speckle incluye una caja editable para pegar/cambiar el vínculo al vuelo (validado con `parseSpeckleUrl`, persistente en `localStorage` bajo `sanluis.speckle.url.<key>` con prioridad sobre `speckle.json`, y botón *Restablecer*).
+  - Se retiró la pestaña *Modelo* y los GLB/FBX de ejemplo anteriores se movieron a `app/legacy-models/`.
   - Gestos 3D: mano abierta + mover = rotar; puño cerrado + mover = desplazar (curvatura de 4 dedos, pulgar ignorado, histéresis de 3 frames); dos manos separándose/juntándose = zoom por movimiento hacia el punto medio, sin pan a dos manos.
-  - Calibración: ZOOM_SENSITIVITY = 0.65, zona muerta 0.004; palmas duplicadas <0.08, handedness mínimo 0.60; histéresis 3 frames para entrar a dos manos y 4 para salir.
-  - Autorrotación tras 2 s sin movimiento (sin manos o mano quieta), velocidad 0.6; con cámara apagada solo actúa si el controlador de manos no está corriendo.
-  - Cargador para archivos locales sin red ni guardado; interfaz azul/naranja y aplicación 100% offline.
+  - Calibración: `ZOOM_SENSITIVITY = 0.65`, `ZOOM_OUT_GAIN = 1.5` (alejar ~2.3× más rápido con retorno del target al centro), `PAN_GAIN = 6.75` (antes 2.7, proporcional a la distancia), zona muerta 0.004; palmas duplicadas <0.08, handedness mínimo 0.60; histéresis 3 frames para entrar a dos manos y 4 para salir.
+  - Recentrado automático suave (1 s) tras 5 s sin manos ni interacción mouse/touch (`IDLE_RECENTER_MS = 5000`); autorrotación tras 2 s sin movimiento (`speed = 0.6`), inhibida dentro de `0.3 × radio` y para modelos Speckle.
+  - Zoom profundo con `minDistance = max(0.05, radio × 0.002)` y dolly-through al llegar al límite para entrar al edificio.
+  - Cargador para archivos locales sin red ni guardado; interfaz azul/naranja y aplicación 100% offline (con excepción de `app.speckle.systems` para sincronización Speckle cuando hay red).
 - **Pendiente:** prueba con webcam física real; verificación visual en navegador y video demostrativo I5.2 a cargo del usuario.
 
 ### Mapa de archivos de `app/` y propiedad por agente
 
 - **AG-02 (Ingeniero de interacción, interfaz y portabilidad):**
-  - `app/public/models/modelos.json` (registro declarativo de modelos 3D disponibles)
-  - `app/src/main.js` (escena, integración de pestañas, carga de sesión y autorrotación)
-  - `app/src/ui.js` (tres pestañas, subida de modelos, carrusel combinado, estados y guía)
+  - `app/vite.config.js` (`base: "./"`, `resolve: { dedupe: ["three"] }`)
+  - `app/src/main.js` (escena, integración de pestañas Speckle, carga de sesión, `idleRecenterTimer` y autorrotación)
+  - `app/src/ui.js` (cuatro pestañas: Complejo, Modelo 2, Subir modelo y Planos y documentos; estado Speckle y guía)
   - `app/src/ascii-fx.js` (efectos ASCII: fondo ondulante, muestreo de logo, decodificación de texto y barra de terminal)
   - `app/src/carousel.js` (carrusel 3D cilíndrico para planos y documentos)
-  - `app/index.html` y `app/src/styles.css` (marcado y estilos, incluido scroll para >6 modelos)
-  - `app/src/camera-controls.js` (OrbitControls, transiciones suaves y framing)
-  - `app/src/model-selector.js` (selector dinámico y normalización de modelos)
-  - `app/tools/build-portable.mjs`, `portable/**` (generación y servidor del paquete portable incluyendo `modelos.json`)
+  - `app/index.html` y `app/src/styles.css` (marcado y estilos)
+  - `app/src/camera-controls.js` (OrbitControls, transiciones suaves, `recenter`, `IDLE_RECENTER_MS` y framing)
+  - `app/src/idle-recenter.js` (temporizador determinista de inactividad para recentrado)
+  - `app/src/model-selector.js` (normalización y helpers de modelos)
+  - `app/tools/build-portable.mjs`, `portable/**` (generación y servidor del paquete portable incluyendo `speckle.json` y `models/speckle/`)
   - `app/tools/check-offline.mjs` (verificación de ausencia de CDN)
-  - `app/tests/smoke-assets.test.mjs` (prueba de humo de descriptores JSON, rutas URI y activos locales)
-  - Tarea C4.4 reasignada a AG-02.
+  - `app/tests/smoke-assets.test.mjs`, `app/tests/idle-recenter.test.mjs`
 - **AG-01 (Ingeniero 3D, visión y assets):**
-  - `app/src/model-loader.js` (registro, rutas de activos y carga local `loadModelFromFile`)
+  - `app/src/model-loader.js` (carga local `loadModelFromFile` y respaldo)
+  - `app/src/speckle-loader.js` (Parquet/SGEO de Speckle, grupos instanciados/fusionados, IndexedDB y GLB local Meshopt)
+  - `app/tools/sync-speckle.mjs` (sincronización multi-modelo desde `app/public/models/speckle.json` hacia `models/speckle/<modelId>.glb` y `<modelId>.json`; `--compress-only` optimiza copia local)
+  - `app/public/models/speckle.json` y `app/public/models/speckle/` (registro de pestañas Speckle y respaldos GLB Meshopt; archivos >50 MB ignorados por Git, incluidos en portable)
+  - `app/legacy-models/` (modelos FBX/GLB de ejemplo archivados fuera de `public/`)
   - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, zoom por Raycaster hacia el punto medio entre manos, ciclo start/stop resiliente)
   - `app/src/gesture-state.js` (máquina de estados de gestos a 1 y 2 manos, bloqueo dominante zoom/pan con histéresis, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
   - `app/src/hand-overlay.js` (renderizado 2D de 1 o 2 manos y línea naranja entre palmas en zoom)
   - `app/tools/setup-assets.mjs` (descarga de modelos/WASM de MediaPipe)
-  - `app/tools/convert-models.mjs` (pipeline FBX -> GLB Meshopt basado en `modelos.json`, soporte `--only <key>`)
+  - `app/tools/convert-models.mjs` (pipeline FBX -> GLB Meshopt, soporte `--only <key>`)
   - `app/tools/verify-originals.mjs` (hashes SHA-256 de FBX originales)
   - `app/tools/sync-content.mjs` (sincronización de planos/documentos y detección >50 MB)
-  - `app/tests/gesture-state.test.mjs`, `app/tests/hand-overlay.test.mjs`, `app/tests/model-registry.test.mjs`, `app/tests/model-upload.test.mjs`
+  - `app/tests/gesture-state.test.mjs`, `app/tests/hand-overlay.test.mjs`, `app/tests/model-registry.test.mjs`, `app/tests/model-upload.test.mjs`, `app/tests/speckle-loader.test.mjs`, `app/tests/zoom-depth.test.mjs`
 - **CX-01 y CX-02:** Solo intervienen cuando el orquestador `CL-01` lo indique explícitamente.
 - **Orquestación:** El orquestador `CL-01` (Claude) solo planifica y delega; Antigravity tiene prioridad para tareas complejas y de red; Codex solo hace lo necesario (no tiene red). *Nota: La cuenta "Antigravity agotó la cuota de Gemini el 2026-12-01 y "Antigravity 2" tiene la sesión vencida.*
 
@@ -45,15 +51,18 @@
   - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "carousel" | "error"`.
   - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }` y `{ type: "pinch-tap" }`.
   - `setMode(mode)`: fija `"model"` o `"carousel"`.
-- `initUI({ models, initialModelKey, onSelectModel, onLoadFile, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:
-  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), isDetailOpen(), getMode() }`.
+- `initUI({ models, speckleModels, initialModelKey, onSelectModel, onLoadFile, onLoadSpeckle, onStartCamera, onResetCamera, onReturnToModel, onSectionChange })`:
+  - `onLoadSpeckle(url, { staleWhileRevalidate, checkUpdate })` carga copia local inmediata y solicita versión reciente en segundo plano; `setSpeckleStatus({ state, source, versionId, updatedAt, message, progress })` actualiza estado/progreso.
+  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setSpeckleStatus(...), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), isDetailOpen(), getMode() }`.
+- `loadSpeckleLocalCopy(url)` carga IndexedDB o el GLB empaquetado sin red; `loadSpeckleModel(url, { onProgress, preferCache, signal, latestVersion })` carga Parquet en vivo con Meshopt para el GLB local y persiste datos serializables en IndexedDB.
+- `app/src/speckle-loader.js`: exports `parseSpeckleUrl`, `argbToColorAndAlpha`, `unitScaleFactor`, `triangulateSpeckleFaces`, `decodeSgeoMesh`, `getLatestSpeckleVersion`, `loadSpeckleLocalCopy`, `loadSpeckleModel` y `disposeSpeckleModel`.
 - `getModelRegistry({ registryUrl, baseUrl, fetchImpl, forceReload })` / `clearModelRegistryCache()`:
-  - Lee, valida, ordena por `orden` y almacena en caché `app/public/models/modelos.json` (con respaldo interno de `complejo` y `educacion` si falla la lectura) y sincroniza `MODEL_CONFIGS`.
+  - Lee, valida, ordena por `orden` y almacena en caché `app/public/models/modelos.json` (con respaldo interno si falla la lectura) y sincroniza `MODEL_CONFIGS`.
 - `loadModel(key, { onProgress, configOverride, registryOptions })` / `disposeModel(object3d)`:
   - Resuelve `key` contra `getModelRegistry()`, carga el GLB optimizado con Meshopt y, si falla, recurre al FBX. Normaliza eje vertical (`upAxis: "z"` -> Y-UP), centra en origen y apoya en Y=0.
 - `loadModelFromFile(file, { onProgress, upAxis })` → `Promise<{ object3d, format, name }>`: abre FBX/GLB/GLTF desde un `File` local, sin red ni persistencia.
-- Registro `app/public/models/modelos.json`:
-  - Formato: `[{ "key": string, "nombre": string, "glb": string, "fbx": string, "origen": string, "orden": number, "upAxis"?: "z" | "y", "targetSize"?: number }]` (rutas `glb`/`fbx` relativas a `app/public/`, `origen` relativa a `app/`).
+- Registro `app/public/models/speckle.json`:
+  - Formato: `[{ "key": string, "nombre": string, "url": string, "orden": number }]` (las entradas 1 y 2 alimentan las pestañas *Complejo* y *Modelo 2*).
 - Descriptores `documentos.json` y `planos.json`:
   - Formato: `[{ "titulo": string, "archivo": string, "tipo": "pdf" | "imagen", "tamanoMB": number }]`.
 
@@ -64,30 +73,41 @@ cd app
 npm run dev              # Servidor de desarrollo Vite en http://localhost:5173/
 npm run setup            # Descarga binarios WASM y modelo task de MediaPipe
 npm run sync-content     # Sincroniza planos/documentos desde carpetas raíz y genera JSONs
-npm run convert-models   # Convierte todos los modelos de modelos.json a GLB Meshopt
+npm run sync-speckle     # Sincroniza los modelos de speckle.json y genera GLB/JSON de respaldo
+node tools/sync-speckle.mjs --compress-only # Recomprime los GLB locales existentes con Meshopt
+npm run convert-models   # Convierte modelos de modelos.json a GLB Meshopt
 node tools/convert-models.mjs --only <key> # Convierte/actualiza únicamente el modelo <key>
 npm run build            # Compilación de producción con Vite hacia app/dist/
 npm run build:portable   # Ejecuta sync-content, build y genera el paquete portable/
 node tools/check-offline.mjs      # Verifica 0 dependencias externas o CDNs en dist/
 node tests/gesture-state.test.mjs # Pruebas unitarias de gestos (1 y 2 manos), zoom anclado y reentrada
 node tests/hand-overlay.test.mjs  # Pruebas unitarias del overlay de landmarks (1 y 2 manos)
+node tests/idle-recenter.test.mjs # Pruebas unitarias del temporizador de recentrado automático
 node tests/model-registry.test.mjs # Pruebas unitarias de modelos.json y convert-models
 node tests/model-upload.test.mjs # Pruebas de carga local FBX/GLB/GLTF
 node tests/smoke-assets.test.mjs  # Prueba de humo de JSONs, rutas URI y activos locales
+node tests/speckle-loader.test.mjs # Pruebas unitarias de speckle-loader
+node tests/zoom-depth.test.mjs    # Pruebas de zoom profundo y dolly-through
 ```
 
-### Agregar o sustituir un modelo
+### Agregar o cambiar un vínculo de Speckle
 
-1. **Copiar el FBX de origen** (sin tocar originales protegidos) en una carpeta fuente fuera de `dist/`, por ejemplo `fbx_edificio_educacion/NUEVO_MODELO.fbx`.
-2. **Editar `app/public/models/modelos.json`:** añadir una entrada nueva o actualizar las rutas de una existente (`key`, `nombre`, `glb`, `fbx`, `origen`, `orden`).
-3. **Convertir a GLB Meshopt (desde `app/`):** ejecutar `node tools/convert-models.mjs --only <key>` (añadir `--force` si se desea forzar reconversión).
-4. **Publicar cambios:** recargar el navegador en `npm run dev` (el menú se actualiza solo) o ejecutar `npm run build:portable` para regenerar el paquete portable.
+- **Opción rápida (desde la app en el navegador, persistente por navegador):**
+  1. En la pestaña **Complejo** o **Modelo 2**, pegar el nuevo vínculo de Speckle (con o sin `?embedToken=`) en la caja de texto superior y pulsar **Cargar link** (o `Enter`).
+  2. El vínculo se valida con `parseSpeckleUrl`, se guarda en `localStorage` (`sanluis.speckle.url.<key>`) con prioridad sobre `speckle.json` al recargar la página y descarga/cachea el modelo en IndexedDB.
+  3. Pulsar **Restablecer** borra la entrada de `localStorage` y vuelve al vínculo configurado en `app/public/models/speckle.json`.
+  4. *Nota:* el navegador no puede escribir archivos locales; para incluir el nuevo modelo en el paquete portable sin conexión hay que usar la opción permanente.
+
+- **Opción permanente (en `speckle.json` + respaldo GLB offline para el paquete portable):**
+  1. **Editar `app/public/models/speckle.json`:** actualizar o agregar la entrada (`key`, `nombre`, `url` con `embedToken` si aplica, y `orden`). Las dos primeras entradas alimentan las pestañas principales (`Complejo` y `Modelo 2`).
+  2. **Sincronizar el respaldo local offline (desde `app/`):** ejecutar `npm run sync-speckle` (o `node tools/sync-speckle.mjs --only <key>`) para descargar el modelo desde Speckle, comprimirlo con Meshopt y generar `app/public/models/speckle/<modelId>.glb` y `<modelId>.json`.
+  3. **Publicar cambios:** recargar en `npm run dev` o ejecutar `npm run build:portable` para actualizar `portable/app/`.
 
 ### Reglas operativas
 
-1. **Modelos:** En producción se usan modelos GLB con compresión Meshopt (carga en ~70 ms); los FBX originales se mantienen intactos como respaldo.
+1. **Modelos:** En producción se usan modelos Speckle con respaldo GLB Meshopt (`app/public/models/speckle/<modelId>.glb`); los FBX originales y los ejemplos de `app/legacy-models/` se mantienen intactos como respaldo.
 2. **Límites de Git:** Ni los FBX originales (>90 MB) ni archivos de documentación >50 MB se agregan a Git (excluidos en `.gitignore`). Sin embargo, el script `build:portable` sí los incluye en el paquete portable para funcionamiento autónomo.
-3. **Cero CDN:** Todos los recursos (JS, CSS, WASM, modelos de visión) son 100% locales; `base: "./"` en Vite para portabilidad absoluta.
+3. **Cero CDN:** Recursos funcionales JS, CSS, WASM y modelos de visión son locales; excepción de las pestañas Speckle, que consultan `app.speckle.systems` cuando hay conexión. `odml.pa.googleapis.com/v1/log` solo aparece como URL interna de telemetría de MediaPipe y no ejecuta solicitudes funcionales. `check-offline.mjs` permite esos dos hosts exactos; cualquier otro dominio externo falla. `base: "./"` en Vite para portabilidad absoluta.
 4. **Pruebas en navegador:** Cualquier evaluación o espera de promesas en `preview_evaluate` debe envolverse estrictamente en `Promise.race` con timeout de 5 s como máximo para evitar bloqueos del harness.
 
 ---
@@ -97,19 +117,20 @@ node tests/smoke-assets.test.mjs  # Prueba de humo de JSONs, rutas URI y activos
 Desarrollar una aplicación web local, ligera y funcional para presentar el Centro Comunitario San Luis.
 
 La aplicación permite:
-- Cargar y visualizar el complejo completo como maqueta general y el edificio de educación en detalle.
+- Cargar y visualizar el complejo completo desde Speckle (con respaldo GLB local offline) y modelos adicionales en una segunda pestaña configurable.
 - Rotación por mouse y por gestos con una mano (MediaPipe).
 - Zoom al separar o juntar dos manos hacia el punto medio y desplazamiento (pan) con dos manos moviéndose juntas.
-- Autorrotación tras 2 segundos sin manos o con la mano quieta.
-- Tres pestañas: Modelo, Subir modelo (archivos de sesión no persistentes) y Planos y documentos (carrusel combinado).
+- Recentrado automático suave tras 5 s sin interacción (`IDLE_RECENTER_MS`) y autorrotación tras 2 s sin manos o con la mano quieta.
+- Cuatro pestañas: Complejo (Speckle), Modelo 2 (Speckle), Subir modelo (archivos de sesión no persistentes) y Planos y documentos (carrusel combinado).
 - Navegación hacia planos y documentos arquitectónicos.
-- Funcionamiento 100% sin conexión a internet y paquete portable para Windows.
+- Funcionamiento 100% sin conexión a internet (con sincronización opcional contra `app.speckle.systems` cuando hay red) y paquete portable para Windows.
 
 ## Modelos disponibles
 
-| Modelo | Archivo original | Ruta final |
+| Pestaña / Modelo | Fuente principal | Respaldo local empaquetado |
 |---|---|---|
-| Complejo completo ligero | `fbx_edificio_educacion/Z_DEMO_COMPLETO.fbx` | `app/public/models/complejo/centro_san_luis_complejo_v1.glb` (respaldo `.fbx`) |
-| Edificio de educación detallado | `fbx_edificio_educacion/Z_DEMO_EDUCACION_DETALLE.fbx` | `app/public/models/educacion/educacion_detalle_v1.glb` (respaldo `.fbx`) |
+| Complejo (`complejo`) | `app/public/models/speckle.json` (Speckle `b94f356e70`) | `app/public/models/speckle/b94f356e70.glb` (16.51 MiB) |
+| Modelo 2 (`speckle-modelo-2`) | `app/public/models/speckle.json` (`url: ""` por configurar) | Pendiente de configurar URL |
+| Modelos de ejemplo anteriores | Archivados en `app/legacy-models/` (`complejo/`, `educacion/`) | Solo carga manual en pestaña *Subir modelo* |
 
 No modificar ni renombrar los archivos FBX originales.

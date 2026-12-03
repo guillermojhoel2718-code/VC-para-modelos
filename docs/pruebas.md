@@ -420,3 +420,12 @@
 | Navegador Dev: Centrar vista | `preview_evaluate` (`Promise.race` <= 5 s) | OK | `#reset-camera` restablece suavemente `controls.target` tras desplazamiento (`19.62` → convergencia a `0`) |
 | Navegador Dev: Cámara y `getUserMedia` | `preview_evaluate` (`Promise.race` <= 5 s) | OK | Clic en `#start-camera` invoca `navigator.mediaDevices.getUserMedia` y, ante ausencia simulada (`NotFoundError`), recupera botón `"Activar cámara"`, muestra aviso `⚠` y mantiene `controls.enabled: true` |
 | Navegador Dev: Guía de gestos y consola | `preview_evaluate` + `preview_snapshot` | OK | Textos e iconos nuevos (`🖐`, `👐`, `🙌`, `🔄`) y `HAND_MESSAGES` verificados, 0 menciones a puño/pellizco en MODO 3D y 0 errores de aplicación en consola |
+## 2026-12-03 — Speckle, zoom profundo y verificación offline
+
+| Prueba | Comando | Resultado | Detalle |
+|---|---|---|---|
+| Compresión GLB | `npm run sync-speckle -- --compress-only` | OK | 150.24 MiB (157.53 MB) → 16.40 MiB (17.19 MB), `dedup`, `instance`, `join`, `weld`, simplificación `0.0001` y Meshopt; geometría de origen sin conversión |
+| Build | `npm run build` | OK | Vite 8.4.0, 74 módulos compilados |
+| Offline | `node tools/check-offline.mjs` | OK | Sin dominios externos no permitidos; whitelist limitada a los dos hosts documentados |
+| Tests | `node tests/*.test.mjs` (los 7 archivos individualmente) | OK | gesture-state, hand-overlay, model-registry, model-upload, smoke-assets, speckle-loader y zoom-depth |
+| Recalibración webcam y recentrado | `node tests/gesture-state.test.mjs`, `node tests/zoom-depth.test.mjs`, `node tests/idle-recenter.test.mjs` | OK | Zoom IN intacto, zoom OUT asimétrico, pan One Euro y temporizador de inactividad disparado/reset comprobados en Node |

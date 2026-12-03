@@ -5,8 +5,85 @@
 
 import { createCarousel } from "./carousel.js";
 import { createAsciiLogo, formatAsciiProgressBar, scrambleText } from "./ascii-fx.js";
-import { createModelSelector, loadModelRegistry } from "./model-selector.js";
 import { resolvePublicAssetUrl, resolveContentFileUrl } from "./model-loader.js";
+import { parseSpeckleUrl } from "./speckle-loader.js";
+
+export const SPECKLE_STORAGE_PREFIX = "sanluis.speckle.url.";
+export const SPECKLE_URL_INVALID_MESSAGE =
+  "Link de Speckle no válido. Debe ser como https://app.speckle.systems/projects/<id>/models/<id>";
+export const SPECKLE_UNCONFIGURED_MESSAGE =
+  "Vínculo de Speckle no configurado — edite app/public/models/speckle.json";
+
+function getDefaultStorage() {
+  try {
+    return typeof window !== "undefined" && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSpeckleStorageKey(modelKey) {
+  const clean = String(modelKey || "").trim();
+  return clean ? `${SPECKLE_STORAGE_PREFIX}${clean}` : "";
+}
+
+export function readStoredSpeckleUrl(modelKey, storage = getDefaultStorage()) {
+  const key = getSpeckleStorageKey(modelKey);
+  if (!key || !storage || typeof storage.getItem !== "function") return "";
+  try {
+    return String(storage.getItem(key) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function writeStoredSpeckleUrl(modelKey, url, storage = getDefaultStorage()) {
+  const key = getSpeckleStorageKey(modelKey);
+  if (!key || !storage || typeof storage.setItem !== "function") return false;
+  try {
+    storage.setItem(key, String(url || "").trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearStoredSpeckleUrl(modelKey, storage = getDefaultStorage()) {
+  const key = getSpeckleStorageKey(modelKey);
+  if (!key || !storage || typeof storage.removeItem !== "function") return false;
+  try {
+    storage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEffectiveSpeckleUrl(entry, storage = getDefaultStorage()) {
+  const defaultUrl = String(entry?.url || "").trim();
+  const storedUrl = entry?.key ? readStoredSpeckleUrl(entry.key, storage) : "";
+  if (storedUrl) {
+    return { url: storedUrl, isCustom: true, defaultUrl };
+  }
+  return { url: defaultUrl, isCustom: false, defaultUrl };
+}
+
+export function validateSpeckleUrlInput(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: false, url: "", error: SPECKLE_URL_INVALID_MESSAGE };
+  }
+  try {
+    const urlObj = new URL(trimmed);
+    if (!/^https?:$/i.test(urlObj.protocol)) {
+      return { valid: false, url: trimmed, error: SPECKLE_URL_INVALID_MESSAGE };
+    }
+    const parsed = parseSpeckleUrl(trimmed);
+    return { valid: true, url: trimmed, parsed, error: "" };
+  } catch {
+    return { valid: false, url: trimmed, error: SPECKLE_URL_INVALID_MESSAGE };
+  }
+}
 
 export const HAND_MESSAGES = {
   idle: "Sin movimiento · girando automáticamente",
@@ -52,7 +129,10 @@ export function initUI({
   onStartCamera = () => {},
   onResetCamera = () => {},
   onReturnToModel = () => {},
-  onSectionChange = () => {}
+  onSectionChange = () => {},
+  onLoadSpeckle = () => {},
+  speckleModels = [],
+  onLoadManualModel = () => {}
 } = {}) {
   // Navegación principal por pestañas (role="tablist")
   const tablist = document.getElementById("main-tablist");
@@ -62,13 +142,22 @@ export function initUI({
   // Controles en el visor 3D
   const scene = document.getElementById("scene");
   const viewportHud = document.getElementById("viewport-hud");
-  const modelMenuList = document.getElementById("model-menu-list");
   const activeSessionPill = document.getElementById("active-session-pill");
   const viewportDropOverlay = document.getElementById("viewport-drop-overlay");
   const resetCameraBtn = document.getElementById("reset-camera");
 
   // Pestaña "Subir modelo"
   const uploadSection = document.getElementById("upload-section");
+  const speckleUrlInput = document.getElementById("speckle-url-input");
+  const speckleLoadUrlButton = document.getElementById("speckle-load-url");
+  const speckleResetUrlButton = document.getElementById("speckle-reset-url");
+  const speckleUrlError = document.getElementById("speckle-url-error");
+  const speckleStatusText = document.getElementById("speckle-status");
+  const speckleProgress = document.getElementById("speckle-progress");
+  const speckleUpdateButton = document.getElementById("speckle-update");
+  const speckleManualButton = document.getElementById("speckle-manual");
+  let currentSpeckleUrl = "";
+  let currentSpeckleVersion = null;
   const uploadTitle = document.getElementById("upload-title");
   const uploadDropzone = document.getElementById("upload-dropzone");
   const chooseModelBtn = document.getElementById("choose-model-btn");
@@ -105,7 +194,7 @@ export function initUI({
   const loadingLabel = document.getElementById("loading-label");
   const progressBar = document.getElementById("loading-progress");
 
-  let currentSection = "modelo";
+  let currentSection = "speckle-1";
   let currentActiveModelKey = initialModelKey;
   let currentSessionUploads = [];
   let isCurrentlyLoading = false;
@@ -119,28 +208,119 @@ export function initUI({
   let catalogLoadPromise = null;
   let activeCatalogFilter = "all";
 
-  // Selector compacto de modelos de ejemplo sobre el visor
-  const modelSelector = createModelSelector({
-    container: modelMenuList,
-    models: Array.isArray(models) ? models : [],
-    initialModelKey,
-    onSelectModel: (entry) => {
-      showSection("modelo");
-      return onSelectModel(entry.key);
+  const orderedSpeckleModels = [...speckleModels].sort((a, b) => Number(a.orden) - Number(b.orden));
+  const speckleEntryByTab = new Map();
+  orderedSpeckleModels.forEach((entry, index) => {
+    const tabId = `speckle-${index + 1}`;
+    const tab = tablist?.querySelector(`[data-tab="${tabId}"]`);
+    if (tab) {
+      tab.dataset.modelKey = entry.key;
+      const label = tab.querySelector(".nav-tab-label");
+      if (label) label.textContent = entry.nombre || entry.key;
+      speckleEntryByTab.set(tabId, entry);
     }
   });
+  function showSpeckleUrlError(message) {
+    if (!speckleUrlError) return;
+    speckleUrlError.textContent = message;
+    speckleUrlError.hidden = false;
+  }
 
-  if (!Array.isArray(models)) {
-    loadModelRegistry()
-      .then((loadedModels) => {
-        const targetKey = currentActiveModelKey ?? loadedModels[0]?.key ?? null;
-        modelSelector.setModels(loadedModels, targetKey);
-      })
-      .catch((err) => {
-        showError(`No se pudo cargar el registro de modelos: ${err?.message || err}`, {
-          preserveCamera: true
-        });
-      });
+  function clearSpeckleUrlError() {
+    if (!speckleUrlError) return;
+    speckleUrlError.textContent = "";
+    speckleUrlError.hidden = true;
+  }
+
+  function updateResetButtonState(entry) {
+    if (!speckleResetUrlButton || !entry) return;
+    const { isCustom, defaultUrl } = resolveEffectiveSpeckleUrl(entry);
+    const typed = String(speckleUrlInput?.value || "").trim();
+    speckleResetUrlButton.disabled = !isCustom && typed === defaultUrl;
+  }
+
+  function syncSpeckleUrlControls(entry) {
+    if (!entry) return;
+    const { url } = resolveEffectiveSpeckleUrl(entry);
+    if (speckleUrlInput) speckleUrlInput.value = url;
+    clearSpeckleUrlError();
+    updateResetButtonState(entry);
+  }
+
+  const firstSpeckleEntry = speckleEntryByTab.get("speckle-1");
+  currentSpeckleUrl = firstSpeckleEntry ? resolveEffectiveSpeckleUrl(firstSpeckleEntry).url : "";
+  if (firstSpeckleEntry) syncSpeckleUrlControls(firstSpeckleEntry);
+
+  function submitSpeckleUrl() {
+    const entry = speckleEntryByTab.get(currentSection);
+    if (!entry || !speckleUrlInput) return;
+    const validation = validateSpeckleUrlInput(speckleUrlInput.value);
+    if (!validation.valid) {
+      showSpeckleUrlError(validation.error);
+      return;
+    }
+    clearSpeckleUrlError();
+    writeStoredSpeckleUrl(entry.key, validation.url);
+    speckleUrlInput.value = validation.url;
+    currentSpeckleUrl = validation.url;
+    updateResetButtonState(entry);
+    if (speckleUpdateButton) speckleUpdateButton.disabled = false;
+    onLoadSpeckle(validation.url, { staleWhileRevalidate: true, tabKey: entry.key, forceReload: true });
+  }
+
+  function resetSpeckleUrl() {
+    const entry = speckleEntryByTab.get(currentSection);
+    if (!entry) return;
+    clearStoredSpeckleUrl(entry.key);
+    clearSpeckleUrlError();
+    const defaultUrl = String(entry.url || "").trim();
+    if (speckleUrlInput) speckleUrlInput.value = defaultUrl;
+    currentSpeckleUrl = defaultUrl;
+    updateResetButtonState(entry);
+    if (defaultUrl) {
+      if (speckleUpdateButton) speckleUpdateButton.disabled = false;
+      onLoadSpeckle(defaultUrl, { staleWhileRevalidate: true, tabKey: entry.key });
+    } else {
+      if (speckleUpdateButton) speckleUpdateButton.disabled = true;
+      onLoadSpeckle("", { tabKey: entry.key });
+      setSpeckleStatus({ state: "unconfigured", message: SPECKLE_UNCONFIGURED_MESSAGE });
+    }
+  }
+
+  speckleLoadUrlButton?.addEventListener("click", submitSpeckleUrl);
+  speckleResetUrlButton?.addEventListener("click", resetSpeckleUrl);
+  speckleUrlInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitSpeckleUrl();
+    }
+  });
+  speckleUrlInput?.addEventListener("input", () => {
+    clearSpeckleUrlError();
+    const entry = speckleEntryByTab.get(currentSection);
+    if (entry) updateResetButtonState(entry);
+  });
+  speckleUpdateButton?.addEventListener("click", () => {
+    const entry = speckleEntryByTab.get(currentSection);
+    if (currentSpeckleUrl) onLoadSpeckle(currentSpeckleUrl, { checkUpdate: true, tabKey: entry?.key });
+  });
+  speckleManualButton?.addEventListener("click", () => { showSection("subir"); onLoadManualModel(); });
+
+  function setSpeckleStatus({ source, versionId, updatedAt, state = "idle", message = "", progress } = {}) {
+    const sourceLabels = { live: "En vivo", cache: "Copia local (sin conexión)", bundled: "Copia empaquetada" };
+    currentSpeckleVersion = versionId || currentSpeckleVersion;
+    if (speckleStatusText) {
+      const date = updatedAt ? new Date(updatedAt).toLocaleString("es-MX") : "";
+      speckleStatusText.textContent = message || [sourceLabels[source], versionId && `Versión ${versionId}`, date && `Actualizada: ${date}`].filter(Boolean).join(" · ") || "Sin modelo Speckle cargado.";
+      speckleStatusText.dataset.state = state;
+    }
+    if (speckleProgress) {
+      speckleProgress.hidden = state !== "loading";
+      if (Number.isFinite(progress)) speckleProgress.value = Math.max(0, Math.min(1, progress));
+      else if (state === "loading") speckleProgress.removeAttribute("value");
+    }
+    if (speckleUpdateButton) speckleUpdateButton.disabled = !currentSpeckleUrl || state === "loading";
+    if (speckleManualButton) speckleManualButton.hidden = !["error", "unavailable"].includes(state);
   }
 
   // Generar arte ASCII del logo para la pantalla de carga una sola vez
@@ -163,12 +343,25 @@ export function initUI({
     }
   }
 
-  tabButtons.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const targetTab = tab.dataset.tab || "modelo";
-      showSection(targetTab);
-    });
-  });
+  function activateTab(targetTab) {
+    showSection(targetTab);
+    const entry = speckleEntryByTab.get(targetTab);
+    if (entry) {
+      syncSpeckleUrlControls(entry);
+      const { url: effectiveUrl } = resolveEffectiveSpeckleUrl(entry);
+      currentSpeckleUrl = effectiveUrl;
+      if (effectiveUrl) {
+        onLoadSpeckle(effectiveUrl, { staleWhileRevalidate: true, tabKey: entry.key });
+      } else {
+        onLoadSpeckle("", { tabKey: entry.key });
+        setSpeckleStatus({ state: "unconfigured", message: SPECKLE_UNCONFIGURED_MESSAGE });
+      }
+    } else if (targetTab === "subir" || targetTab === "documentacion") {
+      currentSpeckleUrl = "";
+    }
+  }
+
+  tabButtons.forEach((tab) => tab.addEventListener("click", () => activateTab(tab.dataset.tab || "speckle-1")));
 
   tablist?.addEventListener("keydown", (e) => {
     if (!tabButtons.length) return;
@@ -194,7 +387,7 @@ export function initUI({
       const targetBtn = tabButtons[nextIdx];
       targetBtn?.focus();
       if (targetBtn?.dataset.tab) {
-        showSection(targetBtn.dataset.tab);
+        activateTab(targetBtn.dataset.tab);
       }
     }
   });
@@ -210,9 +403,7 @@ export function initUI({
         if (contentItems) contentItems.hidden = false;
         return;
       }
-      if (currentSection !== "modelo") {
-        showSection("modelo");
-      }
+      if (currentSection !== "speckle-1") activateTab("speckle-1");
     }
   });
 
@@ -252,7 +443,7 @@ export function initUI({
       onFileDragStateChange(next);
     }
     if (viewportDropOverlay) {
-      viewportDropOverlay.hidden = !(next && currentSection === "modelo");
+      viewportDropOverlay.hidden = !(next && currentSection.startsWith("speckle-"));
     }
     if (!next && uploadDropzone) {
       uploadDropzone.classList.remove("is-dragover");
@@ -383,12 +574,11 @@ export function initUI({
     if (activeKey !== undefined) {
       currentActiveModelKey = activeKey;
     }
-    modelSelector.setModels(nextModels, currentActiveModelKey ?? undefined);
+    void nextModels;
   }
 
   function setActiveModel(key, { sessionLabel = null } = {}) {
     currentActiveModelKey = key;
-    modelSelector.setActiveKey(key);
 
     const allDomModelButtons = document.querySelectorAll("[data-model-key]");
     for (const button of allDomModelButtons) {
@@ -422,7 +612,6 @@ export function initUI({
   function setLoading(progress, customLabel = null) {
     const loading = progress !== null && progress !== undefined;
     isCurrentlyLoading = loading;
-    modelSelector.setLoading(loading);
     if (chooseModelBtn) {
       chooseModelBtn.disabled = loading;
     }
@@ -677,8 +866,8 @@ export function initUI({
     } else if (rawSection === "documentos") {
       normalizedSection = "documentacion";
       activeCatalogFilter = "documentos";
-    } else if (rawSection !== "subir" && rawSection !== "documentacion") {
-      normalizedSection = "modelo";
+    } else if (!speckleEntryByTab.has(rawSection) && rawSection !== "subir" && rawSection !== "documentacion") {
+      normalizedSection = "speckle-1";
     } else if (rawSection === "documentacion" && currentSection !== "documentacion") {
       // Al entrar desde la pestaña principal se muestran los 14 elementos juntos ("Todos")
       activeCatalogFilter = "all";
@@ -689,7 +878,7 @@ export function initUI({
     syncTabsAria(currentSection);
 
     const isCarouselView = currentSection === "documentacion";
-    const isModelTab = currentSection === "modelo";
+    const isModelTab = currentSection.startsWith("speckle-");
     const isUploadTab = currentSection === "subir";
 
     clearActivePdfViewer();
@@ -699,7 +888,7 @@ export function initUI({
 
     // Conservar #scene montado y renderizando en "Modelo" y "Subir modelo" sin destruir WebGL
     if (scene) {
-      scene.hidden = isCarouselView;
+      scene.hidden = isCarouselView || isUploadTab;
       scene.setAttribute("aria-hidden", String(isCarouselView));
     }
     if (viewportHud) {
@@ -712,7 +901,7 @@ export function initUI({
       contentSection.hidden = !isCarouselView;
     }
 
-    // Modo de gestos: "carousel" en Planos y documentos, "model" en las otras dos pestañas
+    // Modo de gestos: carrusel documental o exploración 3D.
     if (guideModeTag) {
       guideModeTag.textContent = isCarouselView ? "MODO CARRUSEL" : "MODO 3D";
     }
@@ -900,7 +1089,7 @@ export function initUI({
   // =========================================================================
   if (closeContentBtn) {
     closeContentBtn.addEventListener("click", () => {
-      showSection("modelo");
+      activateTab("speckle-1");
     });
   }
 
@@ -935,9 +1124,10 @@ export function initUI({
   return {
     setActiveModel,
     setModels,
-    getModels: () => modelSelector.getModels(),
+    getModels: () => [],
     setSessionUploads,
     setLoading,
+    setSpeckleStatus,
     setHandStatus,
     setCameraActive,
     setCameraLoading,

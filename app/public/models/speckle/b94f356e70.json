@@ -1,0 +1,22 @@
+{
+  "key": "complejo",
+  "projectId": "f7b1da41ac",
+  "modelId": "b94f356e70",
+  "versionId": "09dfdddeab",
+  "updatedAt": "2026-12-03T08:54:03.435Z",
+  "name": "MOD_FEDERADO_TALLER TERMINAL",
+  "glb": "models/speckle/b94f356e70.glb",
+  "glbSizeMB": 16.51,
+  "rawSizeMB": 151.12,
+  "stats": {
+    "meshCount": 1002,
+    "instanceCount": 8807,
+    "materialCount": 315,
+    "uniqueVertexCount": 4650671,
+    "triangleCount": 18077287
+  },
+  "loadMs": 29798,
+  "totalMs": 44095,
+  "syncedAt": "2026-12-03T08:59:08.786Z",
+  "compressedAt": "2026-12-03T08:59:08.786Z"
+}

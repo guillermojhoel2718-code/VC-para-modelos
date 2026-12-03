@@ -154,7 +154,7 @@ assert.equal(GESTURE_SETTINGS.PAN_SENSITIVITY, 2.7);
 assert.equal(GESTURE_SETTINGS.TWO_HAND_CONFIRM_FRAMES, 3, "Entrada a 2 manos requiere 3 frames");
 assert.equal(GESTURE_SETTINGS.TWO_HAND_EXIT_FRAMES, 4, "Salida de 2 manos a 1 mano requiere 4 frames");
 assert.equal(GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE, 0.08, "Umbral de palma duplicada debe ser 0.08");
-assert.equal(ZOOM_MIN_RADIUS_FACTOR, 0.35);
+assert.equal(ZOOM_MIN_RADIUS_FACTOR, 0.002);
 assert.equal(ZOOM_MAX_RADIUS_FACTOR, 4.0);
 assert.equal(PAN_BOUNDS_SCALE, 1.5);
 

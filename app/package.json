@@ -10,10 +10,13 @@
     "setup": "node tools/setup-assets.mjs",
     "convert-models": "node tools/convert-models.mjs",
     "sync-content": "node tools/sync-content.mjs",
+    "sync-speckle": "node tools/sync-speckle.mjs",
     "build:portable": "node tools/build-portable.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",
+    "hyparquet": "^1.34.1",
+    "hyparquet-compressors": "^1.1.3",
     "three": "^0.187.0"
   },
   "devDependencies": {

@@ -10,7 +10,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePublicAssetUrl, resolveContentFileUrl } from "../src/model-loader.js";
-import { HAND_MESSAGES } from "../src/ui.js";
+import {
+    HAND_MESSAGES,
+    SPECKLE_URL_INVALID_MESSAGE,
+    getSpeckleStorageKey,
+    writeStoredSpeckleUrl,
+    clearStoredSpeckleUrl,
+    resolveEffectiveSpeckleUrl,
+    validateSpeckleUrlInput
+} from "../src/ui.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,27 +36,21 @@ function readJsonArray(relPath) {
     return parsed;
 }
 
-// 1. Validar modelos.json y existencia real de archivos GLB/FBX en app/public/
-const modelos = readJsonArray("models/modelos.json");
-const modelKeys = new Set(modelos.map((m) => m.key));
-assert.ok(modelKeys.has("complejo"), "modelos.json debe incluir 'complejo'");
-assert.ok(modelKeys.has("educacion"), "modelos.json debe incluir 'educacion'");
-
-for (const entry of modelos) {
-    assert.ok(typeof entry.key === "string" && entry.key.trim().length > 0, "Cada modelo requiere 'key'");
-    assert.ok(typeof entry.nombre === "string" && entry.nombre.trim().length > 0, `Modelo ${entry.key} requiere 'nombre'`);
-    assert.ok(Number.isFinite(Number(entry.orden)), `Modelo ${entry.key} requiere 'orden' numérico`);
-
-    const glbAbs = entry.glb ? path.resolve(publicDir, entry.glb) : null;
-    const fbxAbs = entry.fbx ? path.resolve(publicDir, entry.fbx) : null;
-    const glbExists = Boolean(glbAbs && fs.existsSync(glbAbs) && fs.statSync(glbAbs).size > 1024);
-    const fbxExists = Boolean(fbxAbs && fs.existsSync(fbxAbs) && fs.statSync(fbxAbs).size > 1024);
-
-    assert.ok(
-        glbExists || fbxExists,
-        `El modelo "${entry.key}" no tiene ningún archivo .glb o .fbx válido en app/public/`
-    );
+// 1. Validar registro Speckle; se permite URL vac?a para entradas a?n no configuradas.
+const speckleModels = readJsonArray("models/speckle.json");
+assert.equal(speckleModels.length, 2, "speckle.json debe registrar ambas pesta?as");
+assert.equal(speckleModels[0].nombre, "Complejo");
+assert.match(speckleModels[0].url, /^https:\/\/app\.speckle\.systems\/projects\//);
+assert.equal(speckleModels[1].nombre, "Modelo 2");
+assert.equal(speckleModels[1].url, "");
+for (const entry of speckleModels) {
+    assert.ok(typeof entry.key === "string" && entry.key.trim());
+    assert.ok(typeof entry.nombre === "string" && entry.nombre.trim());
+    assert.ok(Number.isFinite(Number(entry.orden)));
 }
+assert.ok(fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.glb")), "Falta el respaldo GLB Speckle");
+assert.ok(!fs.existsSync(path.resolve(publicDir, "models/complejo")), "Los GLB de ejemplo no deben estar en public/");
+assert.ok(!fs.existsSync(path.resolve(publicDir, "models/educacion")), "Los GLB de ejemplo no deben estar en public/");
 
 // 2. Validar planos.json y existencia de archivos en app/public/planos/
 const planos = readJsonArray("planos/planos.json");
@@ -119,9 +121,12 @@ for (const mpRel of mediapipeFiles) {
 // 6. Validar estructura de pestañas accesibles, subida de modelos y guía de gestos 3D en index.html y ui.js
 const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
 assert.ok(indexHtml.includes('role="tablist"'), "index.html debe incluir role='tablist'");
-assert.ok(indexHtml.includes('data-tab="modelo"'), "Falta pestaña 'Modelo'");
+assert.ok(!indexHtml.includes('data-tab="modelo"'), "La pesta?a de ejemplo debe quitarse");
+assert.ok(indexHtml.includes('data-tab="speckle-1"') && indexHtml.includes('data-tab="speckle-2"'), "Faltan las pesta?as Speckle");
 assert.ok(indexHtml.includes('data-tab="subir"'), "Falta pestaña 'Subir modelo'");
 assert.ok(indexHtml.includes('data-tab="documentacion"'), "Falta pestaña 'Planos y documentos'");
+assert.ok(indexHtml.includes('id="speckle-manual"') && indexHtml.includes('id="speckle-update"'), "Faltan acciones Speckle");
+assert.ok(indexHtml.includes('id="speckle-url-input"') && indexHtml.includes('id="speckle-load-url"') && indexHtml.includes('id="speckle-reset-url"') && indexHtml.includes('id="speckle-url-error"'), "Faltan controles de edición de vínculo Speckle");
 assert.ok(!indexHtml.includes('id="main-menu-btn"'), "El menú desplegable anterior debe ser sustituido por pestañas");
 assert.ok(indexHtml.includes('id="model-file-input"'), "Falta input para subir archivo local (#model-file-input)");
 assert.ok(indexHtml.includes('id="session-models-list"'), "Falta lista de modelos subidos en la sesión (#session-models-list)");
@@ -135,5 +140,49 @@ assert.equal(HAND_MESSAGES.rotating, "Mano abierta · rotando");
 assert.equal(HAND_MESSAGES.panning, "Puño · desplazando");
 assert.equal(HAND_MESSAGES.zooming, "2 manos · separar acerca, juntar aleja");
 assert.equal(HAND_MESSAGES["no-hand"], "Sin movimiento · girando automáticamente");
+
+// 7. Validar lógica de prioridad localStorage > speckle.json y validación de links Speckle sin DOM
+const mockMap = new Map();
+const mockStorage = {
+    getItem: (k) => (mockMap.has(k) ? mockMap.get(k) : null),
+    setItem: (k, v) => mockMap.set(k, String(v)),
+    removeItem: (k) => mockMap.delete(k)
+};
+assert.equal(getSpeckleStorageKey("speckle-modelo-2"), "sanluis.speckle.url.speckle-modelo-2");
+
+const unconfiguredEntry = { key: "speckle-modelo-2", url: "" };
+assert.deepEqual(resolveEffectiveSpeckleUrl(unconfiguredEntry, mockStorage), {
+    url: "",
+    isCustom: false,
+    defaultUrl: ""
+});
+
+const validWithToken = "https://app.speckle.systems/projects/f7b1da41ac/models/b94f356e70?embedToken=219d1c9429a5ba699e41ef01ad9e95f4a665dc03b3";
+const validWithoutToken = "https://app.speckle.systems/projects/f7b1da41ac/models/b94f356e70";
+assert.equal(validateSpeckleUrlInput(validWithToken).valid, true);
+assert.equal(validateSpeckleUrlInput(validWithoutToken).valid, true);
+assert.equal(validateSpeckleUrlInput("no-es-url").valid, false);
+assert.equal(validateSpeckleUrlInput("no-es-url").error, SPECKLE_URL_INVALID_MESSAGE);
+assert.equal(validateSpeckleUrlInput("https://app.speckle.systems/streams/123").valid, false);
+assert.equal(validateSpeckleUrlInput("").valid, false);
+
+writeStoredSpeckleUrl("speckle-modelo-2", validWithToken, mockStorage);
+assert.deepEqual(resolveEffectiveSpeckleUrl(unconfiguredEntry, mockStorage), {
+    url: validWithToken,
+    isCustom: true,
+    defaultUrl: ""
+});
+
+const defaultEntry = { key: "complejo", url: validWithoutToken };
+writeStoredSpeckleUrl("complejo", validWithToken, mockStorage);
+assert.equal(resolveEffectiveSpeckleUrl(defaultEntry, mockStorage).url, validWithToken);
+assert.equal(resolveEffectiveSpeckleUrl(defaultEntry, mockStorage).isCustom, true);
+
+clearStoredSpeckleUrl("complejo", mockStorage);
+assert.deepEqual(resolveEffectiveSpeckleUrl(defaultEntry, mockStorage), {
+    url: validWithoutToken,
+    isCustom: false,
+    defaultUrl: validWithoutToken
+});
 
 console.log("smoke-assets tests: TODOS LOS TESTS PASARON EXITOSAMENTE (OK).");

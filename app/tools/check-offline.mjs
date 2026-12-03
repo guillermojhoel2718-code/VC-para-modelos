@@ -31,6 +31,13 @@ const CDN_PATTERNS = [
     /https?:\/\/ajax\.googleapis\.com/i
 ];
 
+// Excepciones documentadas: Speckle se consulta desde sus pestañas configuradas;
+// odml.pa.googleapis.com es una URL de telemetría interna de MediaPipe que no
+// ejecuta peticiones funcionales y permanece inactiva en modo offline.
+// Se permiten únicamente estos hosts exactos; cualquier otro host falla.
+const ALLOWED_EXTERNAL_HOSTS = new Set(["app.speckle.systems", "odml.pa.googleapis.com"]);
+const EXTERNAL_URL_PATTERN = /https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[a-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*)?/gi;
+
 const textExtensions = new Set([
     ".html",
     ".js",
@@ -61,9 +68,25 @@ function scanDirectory(dir) {
 
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i];
+                // Solo URLs literales con forma de endpoint/activo. Se omiten esquemas
+                // XML/W3C y referencias de documentación conservadas en bundles WASM.
+                for (const rawUrl of line.match(EXTERNAL_URL_PATTERN) || []) {
+                    if (/^https?:\/\/(?:www\.)?w3\.org\//i.test(rawUrl)) continue;
+                    if (/\.(?:md|txt|html)(?:[?#].*)?$/i.test(rawUrl)) continue;
+                    if (/^https?:\/\/(?:github\.com|developer\.mozilla\.org|webkit\.org|bugzil\.la|www\.khronos\.org|tools\.ietf\.org|en\.wikipedia\.org)\//i.test(rawUrl)) continue;
+                    if (/^https?:\/\/server\.com(?::\d+)?(?:\/|$)/i.test(rawUrl)) continue;
+                    try {
+                        const parsed = new URL(rawUrl.replace(/[),.;]+$/, ""));
+                        if (parsed.protocol !== "https:" || !ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+                            violations.push({ file: path.relative(distDir, fullPath), line: i + 1, pattern: "dominio externo no permitido", snippet: rawUrl.slice(0, 160) });
+                        }
+                    } catch {
+                        violations.push({ file: path.relative(distDir, fullPath), line: i + 1, pattern: "URL externa inválida", snippet: rawUrl.slice(0, 160) });
+                    }
+                }
                 for (const pattern of CDN_PATTERNS) {
                     const match = line.match(pattern);
-                    if (match) {
+                    if (match && !/^https?:\/\/app\.speckle\.systems(?:[/:?#]|$)/i.test(match[0])) {
                         violations.push({
                             file: path.relative(distDir, fullPath),
                             line: i + 1,

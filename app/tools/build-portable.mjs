@@ -54,114 +54,27 @@ if (fs.existsSync(portableAppDir)) {
 }
 fs.mkdirSync(portableAppDir, { recursive: true });
 
-// Leer descriptor dinámico de modelos (app/public/models/modelos.json)
+// Los modelos de ejemplo y modelos.json ya no forman parte del paquete.
 const publicDir = path.resolve(appDir, "public");
-const modelsJsonSrc = path.resolve(publicDir, "models/modelos.json");
-let modelRegistryEntries = [];
-const fbxOmitSet = new Set();
-
-if (fs.existsSync(modelsJsonSrc)) {
-    try {
-        const parsed = JSON.parse(fs.readFileSync(modelsJsonSrc, "utf8"));
-        if (Array.isArray(parsed)) {
-            modelRegistryEntries = parsed;
-            for (const item of modelRegistryEntries) {
-                if (item?.glb && item?.fbx) {
-                    const glbCandidate = path.resolve(publicDir, item.glb);
-                    if (fs.existsSync(glbCandidate) && fs.statSync(glbCandidate).size > 1000) {
-                        const normalizedFbxRel = path.normalize(item.fbx).toLowerCase();
-                        fbxOmitSet.add(normalizedFbxRel);
-                    }
-                }
-            }
-        }
-    } catch (err) {
-        console.warn("  [ADVERTENCIA] No se pudo parsear app/public/models/modelos.json:", err.message);
-    }
-}
-
-function copyDirExcludingFbxWhenGlbExists(src, dest, rootForRel = distDir) {
+const speckleJsonSrc = path.resolve(publicDir, "models/speckle.json");
+const speckleDirSrc = path.resolve(publicDir, "models/speckle");
+function copyFiles(src, dest) {
     if (!fs.existsSync(src)) return;
-    const entries = fs.readdirSync(src, { withFileTypes: true });
-
-    for (const entry of entries) {
-        // Ignorar archivos temporales
-        if (entry.name.startsWith("temp_")) {
-            continue;
-        }
-
-        const srcPath = path.join(src, entry.name);
-        const destPath = path.join(dest, entry.name);
-
-        if (entry.isDirectory()) {
-            fs.mkdirSync(destPath, { recursive: true });
-            copyDirExcludingFbxWhenGlbExists(srcPath, destPath, rootForRel);
-        } else {
-            const isFbx = entry.name.toLowerCase().endsWith(".fbx");
-            if (isFbx) {
-                const relToRoot = path.normalize(path.relative(rootForRel, srcPath)).toLowerCase();
-                if (fbxOmitSet.has(relToRoot)) {
-                    console.log(`  [omitido por modelos.json .glb] ${path.relative(rootForRel, srcPath)}`);
-                    continue;
-                }
-                const matchingGlbName = entry.name.replace(/\.fbx$/i, ".glb");
-                const matchingGlbEntry = entries.find(
-                    (e) => e.name.toLowerCase() === matchingGlbName.toLowerCase()
-                );
-                if (matchingGlbEntry) {
-                    const glbStats = fs.statSync(path.join(src, matchingGlbEntry.name));
-                    if (glbStats.size > 1000) {
-                        console.log(`  [omitido por .glb] ${path.relative(rootForRel, srcPath)}`);
-                        continue;
-                    }
-                }
-            }
-            fs.copyFileSync(srcPath, destPath);
-        }
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+        if (entry.name.startsWith("temp_")) continue;
+        const from = path.join(src, entry.name), to = path.join(dest, entry.name);
+        if (entry.isDirectory()) { fs.mkdirSync(to, { recursive: true }); copyFiles(from, to); }
+        else if (!entry.name.toLowerCase().endsWith(".fbx")) fs.copyFileSync(from, to);
     }
 }
-
-copyDirExcludingFbxWhenGlbExists(distDir, portableAppDir, distDir);
-
-// Garantizar copia explícita de modelos.json y de toda carpeta de modelo listada
-if (fs.existsSync(modelsJsonSrc)) {
-    const modelsJsonDest = path.resolve(portableAppDir, "models/modelos.json");
-    fs.mkdirSync(path.dirname(modelsJsonDest), { recursive: true });
-    fs.copyFileSync(modelsJsonSrc, modelsJsonDest);
-    console.log("  [modelos.json] Copiado a portable/app/models/modelos.json");
-
-    const copiedModelDirs = new Set();
-    for (const item of modelRegistryEntries) {
-        const relPaths = [item?.glb, item?.fbx].filter((p) => typeof p === "string" && p.trim().length > 0);
-        for (const relFile of relPaths) {
-            const cleanRelDir = path.dirname(relFile.replace(/^[/\\]+/, ""));
-            if (!cleanRelDir || cleanRelDir === "." || copiedModelDirs.has(cleanRelDir.toLowerCase())) {
-                continue;
-            }
-            copiedModelDirs.add(cleanRelDir.toLowerCase());
-
-            const srcModelDir = path.resolve(publicDir, cleanRelDir);
-            const destModelDir = path.resolve(portableAppDir, cleanRelDir);
-            if (fs.existsSync(srcModelDir) && fs.statSync(srcModelDir).isDirectory()) {
-                fs.mkdirSync(destModelDir, { recursive: true });
-                copyDirExcludingFbxWhenGlbExists(srcModelDir, destModelDir, publicDir);
-                console.log(`  [carpeta modelo] Asegurada: ${cleanRelDir}`);
-            }
-        }
-
-        // Si no existe GLB ni FBX en public pero sí el archivo "origen", respaldar el FBX para no dejar roto el paquete
-        const hasGlbInPortable = item?.glb && fs.existsSync(path.resolve(portableAppDir, item.glb.replace(/^[/\\]+/, "")));
-        const hasFbxInPortable = item?.fbx && fs.existsSync(path.resolve(portableAppDir, item.fbx.replace(/^[/\\]+/, "")));
-        if (!hasGlbInPortable && !hasFbxInPortable && item?.fbx && item?.origen) {
-            const origenPath = path.resolve(appDir, item.origen);
-            const destFbxPath = path.resolve(portableAppDir, item.fbx.replace(/^[/\\]+/, ""));
-            if (fs.existsSync(origenPath)) {
-                fs.mkdirSync(path.dirname(destFbxPath), { recursive: true });
-                fs.copyFileSync(origenPath, destFbxPath);
-                console.log(`  [respaldo origen] Copiado FBX desde origen para "${item.key}": ${item.fbx}`);
-            }
-        }
-    }
+copyFiles(distDir, portableAppDir);
+if (fs.existsSync(speckleJsonSrc)) {
+    const dest = path.resolve(portableAppDir, "models/speckle.json");
+    fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(speckleJsonSrc, dest);
+}
+if (fs.existsSync(speckleDirSrc)) {
+    const dest = path.resolve(portableAppDir, "models/speckle");
+    fs.mkdirSync(dest, { recursive: true }); copyFiles(speckleDirSrc, dest);
 }
 
 console.log("  Archivos copiados a portable/app/ exitosamente.");

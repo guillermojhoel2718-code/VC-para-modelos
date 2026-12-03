@@ -1,15 +1,11 @@
 import * as THREE from "three";
 import { createCamera, createCameraControls } from "./camera-controls.js";
-import {
-    createModelSelector,
-    loadModelRegistry,
-    getInitialModelEntry,
-    normalizeModelRegistry
-} from "./model-selector.js";
 import * as modelLoader from "./model-loader.js";
 import * as gestureStateModule from "./gesture-state.js";
 import { createAsciiBackground } from "./ascii-fx.js";
-import { initUI } from "./ui.js";
+import { initUI, resolveEffectiveSpeckleUrl, SPECKLE_UNCONFIGURED_MESSAGE } from "./ui.js";
+import * as speckleLoader from "./speckle-loader.js";
+import { createIdleRecenterTimer } from "./idle-recenter.js";
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(["fbx", "glb", "gltf"]);
 const LARGE_UPLOAD_WARNING_BYTES = 150 * 1024 * 1024; // 150 MB
@@ -21,7 +17,6 @@ function getAutoRotateSettings() {
     const ramp = Number.isFinite(gs.AUTO_ROTATE_RAMP) ? gs.AUTO_ROTATE_RAMP : 2.5;
     return { delayMs, speed, ramp };
 }
-
 // Estado global de la aplicación
 let scene = null;
 let camera = null;
@@ -33,8 +28,6 @@ let lastHandControllerInitError = null;
 let ui = null;
 let asciiBg = null;
 
-let modelRegistry = [];
-const modelRegistryMap = new Map();
 
 // Modelos subidos temporalmente en esta sesión (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
 const sessionUploads = [];
@@ -42,12 +35,19 @@ let sessionUploadCounter = 0;
 
 let activeModel = null;
 let activeModelKey = null;
+let activeModelSource = "model";
+let speckleRegistry = [];
+let activeSpeckleUrl = "";
+let activeSpeckleVersion = null;
+let activeSpeckleMeta = null;
+let activeSpeckleTabKey = null;
 let currentLoadRequestId = 0;
 let isLoadingModel = false;
 let isDraggingFile = false;
 let isUserInteracting = false;
 let lastUserInteractionTime = performance.now();
 let idleAutoRotateAmount = 0;
+const idleRecenterTimer = createIdleRecenterTimer({ delayMs: 5000 });
 let isPageVisible = !document.hidden;
 let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
@@ -127,16 +127,6 @@ function disposeModelSafe(modelObj) {
     }
 }
 
-function syncRegistryCache(list) {
-    modelRegistry = Array.isArray(list) ? list : [];
-    modelRegistryMap.clear();
-    for (const item of modelRegistry) {
-        if (item?.key) {
-            modelRegistryMap.set(item.key, item);
-        }
-    }
-}
-
 /**
  * Detiene al instante la rotación automática sin cámara y reinicia el temporizador de 2 s.
  * Solo actúa sobre OrbitControls cuando el controlador de manos NO está corriendo.
@@ -144,6 +134,7 @@ function syncRegistryCache(list) {
 function stopIdleAutoRotateAndResetTimer() {
     lastUserInteractionTime = performance.now();
     idleAutoRotateAmount = 0;
+    idleRecenterTimer.reset();
     const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
     if (!handRunning && cameraControls?.controls) {
         cameraControls.controls.autoRotate = false;
@@ -192,77 +183,16 @@ function stripFileExtension(fileName) {
  * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
  * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
  */
-function resolveModelUrl(rawPath) {
-    if (!rawPath) return rawPath;
-    if (/^(https?:|blob:|data:)/i.test(rawPath)) return rawPath;
-    let clean = rawPath.trim();
-    if (clean.startsWith("./")) {
-        clean = clean.slice(2);
-    } else if (clean.startsWith("/")) {
-        clean = clean.slice(1);
-    }
-    const base = import.meta.env.BASE_URL || "./";
-    return new URL(clean, new URL(base, window.location.href)).href;
-}
-
-async function loadModelWithFallback(key, { onProgress } = {}) {
-    const loaderFn = Reflect.get(modelLoader, "loadModel") || modelLoader.loadFbxModel;
-    if (typeof loaderFn !== "function") {
-        throw new Error(`No se encontró función de carga para el modelo "${key}" en model-loader.js`);
-    }
-
-    const hasLoaderRegistry = typeof Reflect.get(modelLoader, "getModelRegistry") === "function";
-
-    let entry = modelRegistryMap.get(key) || null;
-    let didForceReload = false;
-    if (!entry) {
-        try {
-            const refreshed = await loadModelRegistry(modelLoader, { forceReload: true });
-            syncRegistryCache(refreshed);
-            ui?.setModels?.(refreshed, activeModelKey);
-            entry = modelRegistryMap.get(key) || null;
-            didForceReload = true;
-        } catch {
-            // Continuar con los datos disponibles
-        }
-    }
-
-    if (hasLoaderRegistry) {
-        return await loaderFn(key, {
-            onProgress,
-            ...(didForceReload ? { registryOptions: { forceReload: true } } : {})
-        });
-    }
-
-    const legacyConfig = modelLoader.MODEL_CONFIGS?.[key];
-    const glbSource = entry?.glb || legacyConfig?.glbPath || "";
-    const fbxSource = entry?.fbx || legacyConfig?.fbxPath || legacyConfig?.path || "";
-
-    const configOverride = {};
-    if (glbSource) {
-        configOverride.glbPath = resolveModelUrl(glbSource);
-    }
-    if (fbxSource) {
-        const resolvedFbx = resolveModelUrl(fbxSource);
-        configOverride.fbxPath = resolvedFbx;
-        configOverride.path = resolvedFbx;
-    }
-    if (entry?.upAxis === "y" || entry?.upAxis === "z") {
-        configOverride.upAxis = entry.upAxis;
-    }
-
-    const overrideArg = Object.keys(configOverride).length > 0 ? configOverride : undefined;
-    return await loaderFn(key, { onProgress, configOverride: overrideArg });
-}
-
 function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}) {
     if (activeModel && activeModel !== nextObject3d) {
         scene.remove(activeModel);
-        disposeModelSafe(activeModel);
+        if (activeModelSource === "speckle") speckleLoader.disposeSpeckleModel(activeModel);
+        else disposeModelSafe(activeModel);
         activeModel = null;
     }
 
     activeModel = nextObject3d;
+    activeModelSource = String(nextKey).startsWith("speckle:") ? "speckle" : "model";
     activeModelKey = nextKey;
     scene.add(activeModel);
 
@@ -276,67 +206,147 @@ function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}
     ui?.setActiveModel?.(nextKey, { sessionLabel });
 }
 
-async function switchModel(key) {
-    if (!key) return;
-    if (activeModelKey === key && activeModel) {
-        ui?.clearError?.({ onlyModelError: true });
-        ui?.setActiveModel?.(key);
+function suspendCurrentSpeckleModel() {
+    if (!activeModel || activeModelSource !== "speckle") return;
+    scene.remove(activeModel);
+    speckleLoader.disposeSpeckleModel(activeModel);
+    activeModel = null;
+    activeModelKey = null;
+    handController?.setObject?.(null);
+}
+
+async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidate = false, tabKey = null, forceReload = false } = {}) {
+    const resolvedKey = tabKey || speckleRegistry.find((entry) => entry.url === url)?.key || url;
+    const targetTabKey = `speckle:${resolvedKey}`;
+    if (!url || typeof speckleLoader.loadSpeckleModel !== "function") {
+        ++currentLoadRequestId;
+        isLoadingModel = false;
+        suspendCurrentSpeckleModel();
+        activeSpeckleUrl = "";
+        activeSpeckleVersion = null;
+        activeSpeckleMeta = null;
+        activeSpeckleTabKey = targetTabKey;
+        ui?.setSpeckleStatus?.({ state: "unconfigured", message: SPECKLE_UNCONFIGURED_MESSAGE });
         return;
     }
-
-    const previousModelKey = activeModelKey;
-    const hadActiveModel = Boolean(activeModel);
-    const targetEntry = modelRegistryMap.get(key);
-    const targetLabel = targetEntry?.nombre || key;
-
+    if (
+        activeModelSource === "speckle" &&
+        activeSpeckleTabKey === targetTabKey &&
+        activeSpeckleUrl === url &&
+        !checkUpdate &&
+        !forceReload &&
+        activeModel
+    ) {
+        if (activeSpeckleMeta) ui?.setSpeckleStatus?.({ ...activeSpeckleMeta, state: "ready" });
+        return;
+    }
+    if (activeModel && (activeSpeckleTabKey !== targetTabKey || activeSpeckleUrl !== url || forceReload)) {
+        if (activeModelSource === "speckle") suspendCurrentSpeckleModel();
+        else {
+            scene.remove(activeModel);
+            disposeModelSafe(activeModel);
+            activeModel = null;
+            activeModelKey = null;
+            handController?.setObject?.(null);
+        }
+        if (activeSpeckleTabKey !== targetTabKey || activeSpeckleUrl !== url) {
+            activeSpeckleVersion = null;
+            activeSpeckleMeta = null;
+        }
+    }
     const requestId = ++currentLoadRequestId;
     isLoadingModel = true;
     stopIdleAutoRotateAndResetTimer();
-    ui?.setLoading?.(0, "CARGANDO MODELO 3D");
-
+    ui?.setSpeckleStatus?.({ state: "loading", message: "Cargando modelo Speckle…", progress: 0 });
     try {
-        const result = await loadModelWithFallback(key, {
-            onProgress: (event) => {
-                if (requestId !== currentLoadRequestId) return;
-                ui?.setLoading?.(normalizeProgressValue(event), "CARGANDO MODELO 3D");
+        if (staleWhileRevalidate) {
+            let localCopy = null;
+            try { localCopy = await speckleLoader.loadSpeckleLocalCopy(url); } catch { /* sin copia local */ }
+            if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(localCopy?.object3d); return; }
+            if (localCopy) {
+                if (!localCopy.object3d?.traverse) throw new Error("La copia local no contiene una escena válida");
+                activeSpeckleUrl = url;
+                activeSpeckleVersion = localCopy.versionId || null;
+                activeSpeckleMeta = { source: localCopy.source, versionId: localCopy.versionId, updatedAt: localCopy.updatedAt };
+                activeSpeckleTabKey = targetTabKey;
+                applyNewActiveModel(localCopy.object3d, `speckle:${url}`);
+                ui?.setSpeckleStatus?.({ ...localCopy, state: "ready" });
+                ui?.clearError?.({ onlyModelError: true });
+                isLoadingModel = false;
+                if (localCopy.versionId !== "bundled") void refreshSpeckleInBackground(url, requestId, localCopy, targetTabKey);
+                return;
+            }
+        }
+        let latestVersion = null;
+        if ((checkUpdate || staleWhileRevalidate) && typeof speckleLoader.getLatestSpeckleVersion === "function") {
+            const latest = await speckleLoader.getLatestSpeckleVersion(url);
+            if (requestId !== currentLoadRequestId) return;
+            if (latest?.versionId === activeSpeckleVersion) {
+                ui?.setSpeckleStatus?.({ ...latest, source: "live", state: "ready", message: "El modelo ya está actualizado." });
+                return;
+            }
+            latestVersion = latest;
+        }
+        const result = await speckleLoader.loadSpeckleModel(url, {
+            preferCache: false,
+            latestVersion,
+            onProgress: (progress) => {
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Cargando modelo Speckle…" });
             }
         });
-
-        if (requestId !== currentLoadRequestId) {
-            disposeModelSafe(result?.model || result?.object3d);
+        if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(result?.object3d); return; }
+        if (!result?.object3d?.traverse) throw new Error("El cargador no devolvió una escena 3D válida");
+        if (staleWhileRevalidate && activeSpeckleVersion && result.versionId === activeSpeckleVersion) {
+            speckleLoader.disposeSpeckleModel(result.object3d);
+            ui?.setSpeckleStatus?.({ ...result, state: "ready" });
             return;
         }
-
-        const nextObj = result?.model || result?.object3d;
-        applyNewActiveModel(nextObj, key, { sessionLabel: null });
-
+        activeSpeckleUrl = url;
+        activeSpeckleVersion = result.versionId || null;
+        activeSpeckleMeta = { source: result.source, versionId: result.versionId, updatedAt: result.updatedAt };
+        activeSpeckleTabKey = targetTabKey;
+        applyNewActiveModel(result.object3d, `speckle:${url}`);
+        ui?.setSpeckleStatus?.({ ...result, state: "ready" });
         ui?.clearError?.({ onlyModelError: true });
-        ui?.setLoading?.(null);
     } catch (error) {
         if (requestId === currentLoadRequestId) {
-            console.warn(`Aviso al cargar modelo [${key}]:`, error);
-            ui?.setLoading?.(null);
-
-            if (hadActiveModel && previousModelKey) {
-                activeModelKey = previousModelKey;
-                const prevSession = sessionUploads.find((s) => s.id === previousModelKey);
-                ui?.setActiveModel?.(previousModelKey, {
-                    sessionLabel: prevSession?.fileName || null
-                });
-                ensureRenderLoop();
-            }
-
-            const detail = error?.message || "archivo no disponible";
-            ui?.showError?.(
-                `⚠ No se pudo cargar el modelo "${targetLabel}": ${detail}`,
-                { preserveCamera: true }
-            );
+            ui?.setSpeckleStatus?.({ state: "error", message: `No se pudo cargar Speckle: ${error?.message || error}` });
         }
     } finally {
-        if (requestId === currentLoadRequestId) {
-            isLoadingModel = false;
-            stopIdleAutoRotateAndResetTimer();
+        if (requestId === currentLoadRequestId) { isLoadingModel = false; stopIdleAutoRotateAndResetTimer(); }
+    }
+}
+
+function navigateToManualUpload() {
+    ui?.showSection?.("subir");
+    requestAnimationFrame(() => document.getElementById("model-file-input")?.click());
+}
+
+async function refreshSpeckleInBackground(url, requestId, localCopy, targetTabKey) {
+    try {
+        if (activeSpeckleTabKey !== targetTabKey || activeSpeckleUrl !== url) return;
+        const latest = await speckleLoader.getLatestSpeckleVersion(url);
+        if (requestId !== currentLoadRequestId) return;
+        if (activeSpeckleTabKey !== targetTabKey || activeSpeckleUrl !== url) return;
+        if (latest?.versionId === localCopy.versionId) {
+            ui?.setSpeckleStatus?.({ ...localCopy, state: "ready" });
+            return;
         }
+        ui?.setSpeckleStatus?.({ state: "loading", message: "Nueva versión disponible, actualizando…", progress: 0 });
+        const updated = await speckleLoader.loadSpeckleModel(url, {
+            latestVersion: latest,
+            onProgress: (progress) => {
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Nueva versión disponible, actualizando…" });
+            }
+        });
+        if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(updated?.object3d); return; }
+        if (activeSpeckleTabKey !== targetTabKey) { speckleLoader.disposeSpeckleModel(updated?.object3d); return; }
+        activeSpeckleVersion = updated.versionId || latest.versionId;
+        activeSpeckleMeta = { source: updated.source, versionId: updated.versionId || latest.versionId, updatedAt: updated.updatedAt };
+        applyNewActiveModel(updated.object3d, `speckle:${url}`);
+        ui?.setSpeckleStatus?.({ ...updated, state: "ready" });
+    } catch (error) {
+        if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ ...localCopy, state: "ready", message: `Copia local disponible; no se pudo comprobar la actualización (${error?.message || error}).` });
     }
 }
 
@@ -453,7 +463,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
         }
 
         ui?.setLoading?.(null);
-        ui?.showSection?.("modelo");
+        ui?.showSection?.("subir");
         return true;
     } catch (error) {
         if (requestId === currentLoadRequestId) {
@@ -490,7 +500,7 @@ async function handleSelectSessionModel(sessionId) {
     if (activeModelKey === entry.id && activeModel) {
         ui?.clearError?.({ onlyModelError: true });
         ui?.setActiveModel?.(entry.id, { sessionLabel: entry.fileName });
-        ui?.showSection?.("modelo");
+        ui?.showSection?.("subir");
         return true;
     }
 
@@ -600,6 +610,29 @@ function handleSectionChange(section) {
     }
 }
 
+async function loadSpeckleRegistry() {
+    try {
+        const registryUrl = new URL("models/speckle.json", new URL(import.meta.env.BASE_URL || "./", window.location.href));
+        const response = await fetch(registryUrl);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const entries = await response.json();
+        speckleRegistry = Array.isArray(entries) ? entries : [];
+        const ordered = [...speckleRegistry].sort((a, b) => Number(a.orden) - Number(b.orden));
+        const tabs = [...document.querySelectorAll('#main-tablist [role="tab"]')];
+        ordered.forEach((entry, index) => {
+            const tab = tabs[index];
+            if (!tab || index > 1) return;
+            tab.dataset.tab = `speckle-${index + 1}`;
+            tab.dataset.modelKey = entry.key;
+            const label = tab.querySelector(".nav-tab-label");
+            if (label) label.textContent = entry.nombre || entry.key;
+        });
+    } catch (error) {
+        console.warn("No se pudo leer models/speckle.json", error);
+        speckleRegistry = [];
+    }
+}
+
 function resetCameraView() {
     stopIdleAutoRotateAndResetTimer();
     if (activeModel && cameraControls) {
@@ -612,9 +645,7 @@ function resetCameraView() {
 function initUIIntegration(models, initialKey) {
     try {
         ui = initUI({
-            models,
             initialModelKey: initialKey,
-            onSelectModel: (key) => switchModel(key),
             onUploadFile: (file) => handleUploadFile(file),
             onSelectSessionModel: (id) => handleSelectSessionModel(id),
             onFileDragStateChange: (dragging) => {
@@ -626,19 +657,18 @@ function initUIIntegration(models, initialKey) {
             onStartCamera: () => toggleCamera(),
             onResetCamera: () => resetCameraView(),
             onReturnToModel: () => handleReturnToModel(),
-            onSectionChange: (section) => handleSectionChange(section)
+            onSectionChange: (section) => handleSectionChange(section),
+            onLoadSpeckle: (url, options) => handleLoadSpeckle(url, options),
+            speckleModels: speckleRegistry,
+            onLoadManualModel: navigateToManualUpload
         });
         return;
     } catch (error) {
         console.error("Fallo al inicializar ui.js, activando respaldo:", error);
     }
 
-    const fallbackSelector = createModelSelector({
-        container: document.getElementById("model-menu-list") || undefined,
-        models,
-        initialModelKey: initialKey,
-        onSelectModel: (config) => switchModel(config.key)
-    });
+    void models;
+    void initialKey;
 
     const loadingPanel = document.getElementById("loading-panel");
     const loadingProgress = document.getElementById("loading-progress");
@@ -653,12 +683,12 @@ function initUIIntegration(models, initialKey) {
 
     ui = {
         setActiveModel(key) {
-            fallbackSelector?.setActiveKey?.(key);
+            void key;
         },
         setModels(nextModels, nextActiveKey) {
-            fallbackSelector?.setModels?.(nextModels, nextActiveKey);
+            void nextModels; void nextActiveKey;
         },
-        getModels: () => fallbackSelector?.getModels?.() || [],
+        getModels: () => [],
         setSessionUploads() {},
         setLoading(progress) {
             if (loadingPanel) {
@@ -671,7 +701,6 @@ function initUIIntegration(models, initialKey) {
                     }
                 }
             }
-            fallbackSelector?.setLoading?.(progress !== null && progress !== undefined);
         },
         setHandStatus(statusObj) {
             if (!statusEl) return;
@@ -708,7 +737,7 @@ function initUIIntegration(models, initialKey) {
         showUploadFeedback() {},
         clearUploadFeedback() {},
         showSection() {},
-        getSection: () => "modelo",
+        getSection: () => "speckle-1",
         setCatalogFilter() {},
         getCarousel: () => null,
         nextCarousel() {},
@@ -807,6 +836,7 @@ function renderLoop(now) {
     lastFrameTime = now;
 
     const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
+    const handsDetected = Boolean(handController?.isHandDetected?.());
 
     // Actualizar controlador de manos con try/catch: un error de gestos nunca
     // debe detener el loop de renderizado ni la navegación con el mouse.
@@ -818,6 +848,13 @@ function renderLoop(now) {
         }
     }
 
+    const idleEligible = !handsDetected && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
+        activeModel && (ui?.getMode?.() || "model") === "model";
+    if (idleEligible && idleRecenterTimer.update(deltaSeconds)) {
+        cameraControls?.recenter?.({ duration: 1 });
+        // El temporizador no vuelve a disparar hasta la siguiente interacción.
+    } else if (!idleEligible) idleRecenterTimer.reset();
+
     // Autorrotación a 2 s sin cámara: cuando handController está encendido, AG-01 gobierna controls.autoRotate
     if (!handRunning && cameraControls?.controls) {
         const { delayMs, speed, ramp } = getAutoRotateSettings();
@@ -827,7 +864,10 @@ function renderLoop(now) {
             isLoadingModel ||
             isDraggingFile ||
             !activeModel ||
-            !isModelView;
+            !isModelView ||
+            activeModelSource === "speckle" ||
+            (camera.position.distanceTo(cameraControls.controls.target) < (cameraControls.getBounds?.()?.radius || 1) * 0.3 &&
+                !idleRecenterTimer.fired);
 
         if (isInhibited) {
             lastUserInteractionTime = now;
@@ -863,6 +903,7 @@ function ensureRenderLoop() {
 }
 
 async function init() {
+    await loadSpeckleRegistry();
     const container = getSceneContainer();
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -935,11 +976,7 @@ async function init() {
     ensureRenderLoop();
 
     // Sembrar respaldo inicial y cablear UI de inmediato (0 ms) sin bloquear por red
-    const seedRegistry = normalizeModelRegistry(modelLoader.DEFAULT_MODEL_REGISTRY || []);
-    syncRegistryCache(seedRegistry);
-    const seedInitialEntry = getInitialModelEntry(modelRegistry);
-
-    initUIIntegration(modelRegistry, seedInitialEntry?.key ?? "complejo");
+    initUIIntegration([], "speckle-centro");
 
     // Exponer objeto de depuración desde el inicio para inspección y pruebas
     window.__APP_3D__ = {
@@ -952,7 +989,7 @@ async function init() {
         getHandController: () => handController,
         getActiveModel: () => activeModel,
         getActiveModelKey: () => activeModelKey,
-        getModelRegistry: () => [...modelRegistry],
+        getModelRegistry: () => [...speckleRegistry],
         getSessionUploads: () =>
             sessionUploads.map(({ id, name, fileName, sizeBytes, format }) => ({
                 id,
@@ -961,7 +998,6 @@ async function init() {
                 sizeBytes,
                 format
             })),
-        switchModel,
         uploadModelFile: handleUploadFile,
         selectSessionModel: handleSelectSessionModel,
         isAutoRotating: () => Boolean(cameraControls?.controls?.autoRotate),
@@ -972,35 +1008,11 @@ async function init() {
     // Inicializar controlador de manos en paralelo sin bloquear la UI
     const handInitTask = initHandController();
 
-    // Cargar registro dinámico de modelos (getModelRegistry de AG-01 o modelos.json)
-    let registryLoadError = null;
-    try {
-        const loadedRegistry = await loadModelRegistry(modelLoader);
-        if (loadedRegistry.length > 0) {
-            syncRegistryCache(loadedRegistry);
-            const targetActiveKey = activeModelKey ?? getInitialModelEntry(modelRegistry)?.key ?? null;
-            ui?.setModels?.(modelRegistry, targetActiveKey);
-        }
-    } catch (err) {
-        registryLoadError = err;
-        console.error("Error al leer el registro de modelos:", err);
-    }
-
-    const initialEntry = getInitialModelEntry(modelRegistry);
-
-    if (registryLoadError && modelRegistry.length === 0) {
-        ui?.showError?.(
-            `⚠ No se pudo leer el registro de modelos: ${registryLoadError?.message || registryLoadError}`,
-            { preserveCamera: true }
-        );
-    } else if (initialEntry?.key && !activeModel && currentLoadRequestId === 0) {
-        // Carga inicial: únicamente Complejo (menor "orden")
-        await switchModel(initialEntry.key);
-    } else if (!initialEntry?.key) {
-        ui?.showError?.("⚠ No hay modelos configurados en modelos.json.", {
-            preserveCamera: true
-        });
-    }
+    const firstSpeckle = [...speckleRegistry].sort((a, b) => Number(a.orden) - Number(b.orden))[0];
+    ui?.showSection?.("speckle-1");
+    const initialSpeckleUrl = resolveEffectiveSpeckleUrl(firstSpeckle).url;
+    if (initialSpeckleUrl) await handleLoadSpeckle(initialSpeckleUrl, { staleWhileRevalidate: true, tabKey: firstSpeckle?.key });
+    else ui?.setSpeckleStatus?.({ state: "unconfigured", message: SPECKLE_UNCONFIGURED_MESSAGE });
 
     await handInitTask;
 }

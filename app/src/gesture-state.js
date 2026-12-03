@@ -29,7 +29,10 @@ export const GESTURE_SETTINGS = Object.freeze({
     PAN_DEAD_ZONE: 0.0035,
     PAN_SMOOTHING: 18,
     PAN_SENSITIVITY: 2.7,
+    PAN_GAIN: 6.75, // 2.5x pan respecto al valor base; escala mundial por distancia cámara-objetivo.
+    PAN_DISTANCE_REFERENCE: 40,
     ZOOM_SENSITIVITY: 0.65,
+    ZOOM_OUT_GAIN: 1.5, // 2.3x el acercamiento para facilitar la salida desde zoom profundo.
     ZOOM_DEAD_ZONE: 0.004,
     ZOOM_SMOOTHING: 18,
     TWO_HAND_CONFIRM_FRAMES: 3,
@@ -805,6 +808,7 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         deltaSeconds = 0,
         currentRotationX = rotationX,
         currentRotationY = rotationY,
+        cameraDistance = null,
         mode: requestedMode = null,
         hasFreshFrame = true
     } = {}) {
@@ -1246,9 +1250,10 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             // Separar manos (effectiveDelta > 0) -> zoomFactor < 1 (acercar)
             // Juntar manos (effectiveDelta < 0) -> zoomFactor > 1 (alejar)
             // Manos quietas (effectiveDelta === 0) -> zoomFactor === 1 (zoom detenido)
-            zoomFactor = effectiveDelta === 0
-                ? 1
-                : Math.exp(-effectiveDelta * GESTURE_SETTINGS.ZOOM_SENSITIVITY);
+            const zoomGain = effectiveDelta < 0
+                ? GESTURE_SETTINGS.ZOOM_SENSITIVITY * GESTURE_SETTINGS.ZOOM_OUT_GAIN
+                : GESTURE_SETTINGS.ZOOM_SENSITIVITY;
+            zoomFactor = effectiveDelta === 0 ? 1 : Math.exp(-effectiveDelta * zoomGain);
 
             const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
             const amt = updateAutoRotateRamp(autoRotate, dt);
@@ -1411,8 +1416,11 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
         if (stateMode === "panning") {
             const screenDx = (mirrored ? -1 : 1) * dx;
             const screenDy = dy;
-            panDeltaX = screenDx === 0 ? 0 : screenDx * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
-            panDeltaY = screenDy === 0 ? 0 : screenDy * GESTURE_SETTINGS.PAN_SENSITIVITY * edgeFactor;
+            const distanceScale = Number.isFinite(cameraDistance) && cameraDistance > 0
+                ? Math.max(0.25, Math.min(4, cameraDistance / GESTURE_SETTINGS.PAN_DISTANCE_REFERENCE))
+                : 1;
+            panDeltaX = screenDx === 0 ? 0 : screenDx * GESTURE_SETTINGS.PAN_GAIN * distanceScale * edgeFactor;
+            panDeltaY = screenDy === 0 ? 0 : screenDy * GESTURE_SETTINGS.PAN_GAIN * distanceScale * edgeFactor;
         } else {
             rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
             rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
