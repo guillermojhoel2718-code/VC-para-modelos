@@ -134,7 +134,8 @@ assert.ok(indexHtml.includes('id="session-models-list"'), "Falta lista de modelo
 assert.ok(indexHtml.includes("1 mano abierta + mover") && indexHtml.includes("rotar"), "Guía 3D debe mostrar regla de rotación con mano abierta");
 assert.ok(indexHtml.includes("1 mano cerrada + mover") && indexHtml.includes("desplazar"), "Guía 3D debe mostrar regla de desplazamiento con puño");
 assert.ok(indexHtml.includes("separar acerca / juntar aleja"), "Guía 3D debe mostrar regla de zoom con 2 manos");
-assert.ok(indexHtml.includes("Sin movimiento 2 s") && indexHtml.includes("giro automático"), "Guía 3D debe mostrar autorrotación a 2 s");
+assert.ok(indexHtml.includes('id="idle-seconds-input"') && indexHtml.includes('id="idle-auto-checkbox"'), "Faltan controles de tiempo de inactividad");
+assert.ok(indexHtml.includes("guide-idle-seconds") && indexHtml.includes("giro automático"), "Guía 3D debe mostrar autorrotación configurable");
 
 assert.equal(HAND_MESSAGES.rotating, "Mano abierta · rotando");
 assert.equal(HAND_MESSAGES.panning, "Puño · desplazando");

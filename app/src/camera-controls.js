@@ -105,8 +105,16 @@ export function createCameraControls(camera, domElement) {
         const fitDistance = (panBounds.radius / Math.sin(fovRad / 2)) * 1.25;
         const center = panBounds.center.clone();
         const pos = center.clone().addScaledVector(direction, fitDistance);
-        activeTransition = { endPos: pos, endTarget: center, alpha: 0, duration: Math.max(0.01, duration), startPos: camera.position.clone(), startTarget: controls.target.clone() };
+        activeTransition = { endPos: pos, endTarget: center, alpha: 0, duration: Math.max(0.01, duration), startPos: camera.position.clone(), startTarget: controls.target.clone(), isIdleRecenter: true };
         return true;
+    }
+
+    function cancelIdleRecenter() {
+        if (activeTransition?.isIdleRecenter) {
+            activeTransition = null;
+            return true;
+        }
+        return false;
     }
 
     function getInteractionSerial() { return interactionSerial; }
@@ -281,6 +289,7 @@ export function createCameraControls(camera, domElement) {
         getBounds,
         reset,
         recenter,
+        cancelIdleRecenter,
         getInteractionSerial,
         isTransitioning,
         resize,

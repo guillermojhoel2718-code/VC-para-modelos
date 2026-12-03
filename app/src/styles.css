@@ -290,6 +290,81 @@ main {
   outline: none;
 }
 
+.idle-timer-control {
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 0.65rem;
+  background: rgba(10, 31, 43, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-main);
+  font-size: 0.78rem;
+  backdrop-filter: blur(8px);
+  transition: border-color 0.2s ease, opacity 0.2s ease;
+}
+
+.idle-timer-control:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 12px var(--accent-glow);
+}
+
+.idle-timer-control.is-disabled {
+  border-color: rgba(94, 163, 199, 0.22);
+}
+
+.idle-timer-control.is-disabled .idle-seconds-label,
+.idle-timer-control.is-disabled .idle-seconds-unit {
+  opacity: 0.6;
+}
+
+.idle-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--info-blue);
+  user-select: none;
+}
+
+.idle-auto-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.idle-seconds-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.idle-seconds-input {
+  width: 3.6rem;
+  padding: 0.2rem 0.35rem;
+  background: rgba(6, 20, 28, 0.9);
+  border: 1px solid rgba(21, 96, 130, 0.65);
+  border-radius: 5px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.idle-seconds-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.idle-seconds-unit {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--accent);
+}
+
 .model-selector-bar {
   display: inline-flex;
   align-items: center;

@@ -8,7 +8,7 @@
   - Gestos 3D: mano abierta + mover = rotar; puño cerrado + mover = desplazar (curvatura de 4 dedos, pulgar ignorado, histéresis de 3 frames); dos palmas abiertas separándose/juntándose = zoom por movimiento hacia el punto medio, sin pan a dos manos; dos puños cerrados = pausa de zoom con embrague (estado `"zoom-paused"`, overlay `"Zoom en pausa"`) y reanclaje sin saltos al reabrir las palmas.
   - Carrusel y modo detalle: swipe recalibrado en carrusel (1 evento = 1 tarjeta, cooldown de 600 ms); modo `"detail"` en `hand-controls.js` que emite `detail-pan`, `detail-zoom` y `detail-close` hacia el visor de imágenes/PDF.
   - Calibración: `ZOOM_SENSITIVITY = 0.65`, `ZOOM_OUT_GAIN = 1.5` (alejar ~2.3× más rápido con retorno del target al centro), `PAN_GAIN = 6.75` (antes 2.7, proporcional a la distancia), zona muerta 0.004; palmas duplicadas <0.08, handedness mínimo 0.60; histéresis 3 frames para entrar a dos manos y 4 para salir.
-  - Ciclo de inactividad a 2 s (`IDLE_RECENTER_MS = 2000`): tras 2 s sin manos ni interacción mouse/touch ejecuta recentrado automático suave (1 s) y al concluir activa autorrotación (`speed = 0.6`); inhibido en modos `carousel`/`detail`, durante `"zoom-paused"`, dentro de `0.3 × radio` y para modelos Speckle.
+  - Ciclo de inactividad configurable (por defecto 2 s, `IDLE_RECENTER_MS = 2000`, persistente en `localStorage` bajo `sanluis.idleSeconds`; `0` o desmarcar *Auto* lo desactiva): el conteo solo corre cuando no se detecta ninguna mano (tras la gracia de 300 ms) ni hay interacción mouse/rueda/touch/teclado; cualquier mano detectada reinicia el contador y cancela recentrado/autorrotación de inmediato. Al cumplirse ejecuta recentrado suave (1 s) y al concluir activa autorrotación (`speed = 0.6`); inhibido en modos `carousel`/`detail`.
   - Zoom profundo con `minDistance = max(0.05, radio × 0.002)` y dolly-through al llegar al límite para entrar al edificio.
   - Cargador para archivos locales sin red ni guardado; interfaz azul/naranja, `portable/LEEME.txt` actualizado y aplicación 100% offline (con excepción de `app.speckle.systems` para sincronización Speckle cuando hay red).
 - **Pendiente:** prueba con webcam física real; verificación visual en navegador y video demostrativo I5.2 a cargo del usuario.
@@ -121,7 +121,7 @@ La aplicación permite:
 - Cargar y visualizar el complejo completo desde Speckle (con respaldo GLB local offline) y modelos adicionales en una segunda pestaña configurable.
 - Rotación por mouse y por gestos con una mano abierta (MediaPipe), y desplazamiento (pan) con puño cerrado de una mano.
 - Zoom con dos palmas abiertas hacia el punto medio y embrague de pausa con dos puños cerrados (reanclaje sin saltos al reabrir).
-- Ciclo de inactividad: tras 2 s sin interacción (`IDLE_RECENTER_MS = 2000`), recentrado automático suave (1 s) seguido de autorrotación (`0.6`).
+- Ciclo de inactividad: tras el tiempo configurado sin manos detectadas ni interacción (2 s por defecto, `sanluis.idleSeconds`), recentrado automático suave (1 s) seguido de autorrotación (`0.6`).
 - Cuatro pestañas: Complejo (Speckle), Modelo 2 (Speckle), Subir modelo (archivos de sesión no persistentes) y Planos y documentos (carrusel combinado con visor PDF `pdfjs-dist` local, zoom 1×–8× y gestos en modo detalle).
 - Navegación hacia planos y documentos arquitectónicos.
 - Funcionamiento 100% sin conexión a internet (con sincronización opcional contra `app.speckle.systems` cuando hay red) y paquete portable para Windows.

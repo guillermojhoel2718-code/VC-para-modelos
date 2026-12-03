@@ -333,8 +333,11 @@ CONTROLES DEL MODELO
 - Cerrar el puï¿½o y mover la mano: desplazar.
 - Dos manos abiertas: separarlas para acercar y juntarlas para alejar.
 - Dos puï¿½os: pausar el zoom para reacomodar las manos.
-- Tras 2 segundos sin interacciï¿½n, la cï¿½mara se centra suavemente y comienza
-  a girar.
+- Mientras haya al menos una mano detectada (aunque esté quieta) o interacción con
+  mouse/teclado, la cámara no se recentra ni gira sola.
+- Tras 2 segundos sin manos detectadas ni interacción (tiempo configurable en la
+  barra superior "Centrar y girar tras", o desactivable con la casilla "Auto" / 0),
+  la cámara se centra suavemente y comienza a girar.
 
 CONTROLES DE PLANOS Y DOCUMENTOS
 - Deslizar cambia de tarjeta; pellizcar abre la tarjeta.

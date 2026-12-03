@@ -5,7 +5,11 @@ import * as gestureStateModule from "./gesture-state.js";
 import { createAsciiBackground } from "./ascii-fx.js";
 import { initUI, resolveEffectiveSpeckleUrl, SPECKLE_UNCONFIGURED_MESSAGE } from "./ui.js";
 import * as speckleLoader from "./speckle-loader.js";
-import { createIdleRecenterTimer, IDLE_RECENTER_MS } from "./idle-recenter.js";
+import {
+    createIdleRecenterTimer,
+    loadIdleSeconds,
+    saveIdleSeconds
+} from "./idle-recenter.js";
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(["fbx", "glb", "gltf"]);
 const LARGE_UPLOAD_WARNING_BYTES = 150 * 1024 * 1024; // 150 MB
@@ -46,10 +50,10 @@ let isLoadingModel = false;
 let isDraggingFile = false;
 let isUserInteracting = false;
 let lastUserInteractionTime = performance.now();
+let idleSeconds = loadIdleSeconds();
 let idleAutoRotateAmount = 0;
-const idleRecenterTimer = createIdleRecenterTimer({ delayMs: IDLE_RECENTER_MS });
+const idleRecenterTimer = createIdleRecenterTimer({ delayMs: idleSeconds * 1000 });
 let idleRecenterStarted = false;
-let handGestureState = null;
 let isPageVisible = !document.hidden;
 let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
@@ -138,11 +142,20 @@ function stopIdleAutoRotateAndResetTimer() {
     idleAutoRotateAmount = 0;
     idleRecenterTimer.reset();
     idleRecenterStarted = false;
-    const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
-    if (!handRunning && cameraControls?.controls) {
+    if (cameraControls?.controls) {
         cameraControls.controls.autoRotate = false;
         cameraControls.controls.autoRotateSpeed = 0;
     }
+}
+
+function setIdleSeconds(nextSeconds) {
+    idleSeconds = saveIdleSeconds(nextSeconds);
+    idleRecenterTimer.setDelayMs(idleSeconds * 1000);
+    stopIdleAutoRotateAndResetTimer();
+    if (idleSeconds <= 0) {
+        cameraControls?.cancelIdleRecenter?.();
+    }
+    return idleSeconds;
 }
 
 function normalizeProgressValue(eventOrNumber) {
@@ -678,7 +691,9 @@ function initUIIntegration(models, initialKey) {
             onDetailChange: (isOpen) => handleDetailChange(isOpen),
             onLoadSpeckle: (url, options) => handleLoadSpeckle(url, options),
             speckleModels: speckleRegistry,
-            onLoadManualModel: navigateToManualUpload
+            onLoadManualModel: navigateToManualUpload,
+            idleSeconds,
+            onIdleSecondsChange: (val) => setIdleSeconds(val)
         });
         return;
     } catch (error) {
@@ -812,7 +827,6 @@ async function initHandController() {
                     overlayCanvas,
                     onStatus: (status) => {
                         ui?.setHandStatus?.(status);
-                        handGestureState = status;
                     },
                     onGesture: handleGesture
                 });
@@ -866,11 +880,6 @@ function renderLoop(now) {
     const deltaSeconds = Math.min((now - lastFrameTime) / 1000, 0.1);
     lastFrameTime = now;
 
-    const handRunning = typeof handController?.isRunning === "function" && handController.isRunning();
-    const handsDetected = Boolean(handController?.isHandDetected?.());
-
-    // Actualizar controlador de manos con try/catch: un error de gestos nunca
-    // debe detener el loop de renderizado ni la navegaciÃ³n con el mouse.
     if (handController) {
         try {
             handController.update(deltaSeconds);
@@ -879,25 +888,28 @@ function renderLoop(now) {
         }
     }
 
-    const pausedZoom = handsDetected && (handGestureState?.state === "zoom-paused" || (handGestureState?.state === "zooming" && /pausa/i.test(handGestureState?.message || "")));
+    const handsDetected = Boolean(handController?.isHandDetected?.());
+    const isModelView = (ui?.getMode?.() || "model") === "model";
+    const idleEnabled = idleSeconds > 0;
+    const idleEligible = !handsDetected && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
+        Boolean(activeModel) && isModelView && idleEnabled;
 
-    const stillOneHand = false;
-    const idleEligible = (!handsDetected || stillOneHand || handGestureState?.state === "rotating") && !pausedZoom && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
-        activeModel && (ui?.getMode?.() || "model") === "model";
     if (idleEligible && idleRecenterTimer.update(deltaSeconds)) {
         cameraControls?.recenter?.({ duration: 1 });
         idleRecenterStarted = true;
     } else if (!idleEligible) {
         idleRecenterTimer.reset();
         idleRecenterStarted = false;
+        if (handsDetected || !idleEnabled || !isModelView) {
+            cameraControls?.cancelIdleRecenter?.();
+        }
     }
 
-    // La autorrotaciï¿½n empieza al concluir el recentrado de inactividad.
+    // La autorrotación empieza al concluir el recentrado de inactividad.
     if (cameraControls?.controls) {
         const { speed, ramp } = getAutoRotateSettings();
-        const isModelView = (ui?.getMode?.() || "model") === "model";
-        const isInhibited = isUserInteracting || isLoadingModel || isDraggingFile ||
-            !activeModel || !isModelView || pausedZoom;
+        const isInhibited = handsDetected || isUserInteracting || isLoadingModel || isDraggingFile ||
+            !activeModel || !isModelView || !idleEnabled;
 
         if (isInhibited) {
             idleAutoRotateAmount = 0;
@@ -1029,6 +1041,8 @@ async function init() {
         uploadModelFile: handleUploadFile,
         selectSessionModel: handleSelectSessionModel,
         isAutoRotating: () => Boolean(cameraControls?.controls?.autoRotate),
+        getIdleSeconds: () => idleSeconds,
+        setIdleSeconds,
         onGesture: handleGesture,
         handleGesture
     };

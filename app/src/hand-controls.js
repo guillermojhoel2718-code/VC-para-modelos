@@ -385,9 +385,9 @@ export async function createHandController({
     let hands = [];
     let handednesses = [];
     let activeHandCount = 0;
+    let inGracePeriod = false;
     let object = null;
     let statusState = null;
-    let autoRotateAmount = 0;
 
     // Estado de sesión de zoom incremental con ancla 3D proyectada en el punto medio entre ambas manos
     const zoomSession = {
@@ -546,6 +546,7 @@ export async function createHandController({
                 hands = [];
                 handednesses = [];
                 activeHandCount = 0;
+                inGracePeriod = false;
                 gesture.reset();
                 resetZoomSession();
 
@@ -579,9 +580,9 @@ export async function createHandController({
         hands = [];
         handednesses = [];
         activeHandCount = 0;
+        inGracePeriod = false;
         gesture.reset();
         resetZoomSession();
-        autoRotateAmount = 0;
 
         if (controls) {
             controls.autoRotate = false;
@@ -597,7 +598,6 @@ export async function createHandController({
         resetZoomSession();
         if ((mode === "carousel" || mode === "detail") && controls) {
             controls.autoRotate = false;
-            autoRotateAmount = 0;
         }
     }
 
@@ -675,6 +675,7 @@ export async function createHandController({
                 hasFreshFrame: didRunDetection
             });
             activeHandCount = state.handCount || 0;
+            inGracePeriod = Boolean(state.inGracePeriod);
             const visibleHands = Array.isArray(state.activeHands) && state.activeHands.length > 0
                 ? state.activeHands
                 : [];
@@ -905,22 +906,8 @@ export async function createHandController({
                     }
                 }
 
-                // 4. Autorrotación tras 2 s sin manos o con manos quietas (detención inmediata con rampa suave ante gesto)
-                const shouldAutoRotate = Boolean(state.autoRotate) && !state.inGracePeriod;
-                const rampRate = shouldAutoRotate
-                    ? GESTURE_SETTINGS.AUTO_ROTATE_RAMP
-                    : GESTURE_SETTINGS.AUTO_ROTATE_STOP_RAMP;
-                autoRotateAmount = smoothValue(
-                    autoRotateAmount,
-                    shouldAutoRotate ? 1 : 0,
-                    rampRate,
-                    dt
-                );
-
-                if (Number.isFinite(autoRotateAmount)) {
-                    controls.autoRotate = autoRotateAmount > 0.001;
-                    controls.autoRotateSpeed = GESTURE_SETTINGS.AUTO_ROTATE_SPEED * autoRotateAmount;
-                }
+                // La autorrotación por inactividad se gestiona exclusivamente desde main.js
+                // cuando no hay manos detectadas (tras el periodo de gracia de 300 ms).
             }
         } catch (error) {
             console.error("Excepción en hand-controls update:", error);
@@ -958,7 +945,7 @@ export async function createHandController({
             updateBounds(nextObject);
         },
         isHandDetected() {
-            return running && activeHandCount > 0;
+            return running && (activeHandCount > 0 || inGracePeriod);
         },
         setMode,
         getMode,

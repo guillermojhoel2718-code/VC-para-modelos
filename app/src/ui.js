@@ -7,6 +7,7 @@ import { createCarousel } from "./carousel.js";
 import { createAsciiLogo, formatAsciiProgressBar, scrambleText } from "./ascii-fx.js";
 import { resolvePublicAssetUrl, resolveContentFileUrl } from "./model-loader.js";
 import { parseSpeckleUrl } from "./speckle-loader.js";
+import { IDLE_SECONDS_DEFAULT, normalizeIdleSeconds } from "./idle-recenter.js";
 
 export const SPECKLE_STORAGE_PREFIX = "sanluis.speckle.url.";
 export const SPECKLE_URL_INVALID_MESSAGE =
@@ -134,7 +135,9 @@ export function initUI({
   onDetailChange = () => {},
   onLoadSpeckle = () => {},
   speckleModels = [],
-  onLoadManualModel = () => {}
+  onLoadManualModel = () => {},
+  idleSeconds = IDLE_SECONDS_DEFAULT,
+  onIdleSecondsChange = () => {}
 } = {}) {
   // Navegación principal por pestañas (role="tablist")
   const tablist = document.getElementById("main-tablist");
@@ -147,6 +150,10 @@ export function initUI({
   const activeSessionPill = document.getElementById("active-session-pill");
   const viewportDropOverlay = document.getElementById("viewport-drop-overlay");
   const resetCameraBtn = document.getElementById("reset-camera");
+  const idleTimerControl = document.getElementById("idle-timer-control");
+  const idleAutoCheckbox = document.getElementById("idle-auto-checkbox");
+  const idleSecondsInput = document.getElementById("idle-seconds-input");
+  const guideIdleSeconds = document.getElementById("guide-idle-seconds");
 
   // Pestaña "Subir modelo"
   const uploadSection = document.getElementById("upload-section");
@@ -1491,6 +1498,50 @@ export function initUI({
   if (resetCameraBtn) {
     resetCameraBtn.addEventListener("click", onResetCamera);
   }
+
+  let currentIdleSeconds = normalizeIdleSeconds(idleSeconds);
+  let lastEnabledIdleSeconds = currentIdleSeconds > 0 ? currentIdleSeconds : IDLE_SECONDS_DEFAULT;
+
+  function syncIdleControls(sec, { updateInputValue = true } = {}) {
+    currentIdleSeconds = normalizeIdleSeconds(sec);
+    const enabled = currentIdleSeconds > 0;
+    if (enabled) lastEnabledIdleSeconds = currentIdleSeconds;
+    if (idleAutoCheckbox) idleAutoCheckbox.checked = enabled;
+    if (idleSecondsInput && updateInputValue) idleSecondsInput.value = String(currentIdleSeconds);
+    if (idleTimerControl) idleTimerControl.classList.toggle("is-disabled", !enabled);
+    if (guideIdleSeconds) guideIdleSeconds.textContent = enabled ? String(currentIdleSeconds) : "0";
+  }
+
+  syncIdleControls(currentIdleSeconds);
+
+  idleAutoCheckbox?.addEventListener("change", () => {
+    const next = idleAutoCheckbox.checked ? lastEnabledIdleSeconds : 0;
+    const applied = onIdleSecondsChange(next);
+    syncIdleControls(Number.isFinite(applied) ? applied : next);
+  });
+
+  idleSecondsInput?.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      idleSecondsInput.blur();
+    }
+  });
+
+  idleSecondsInput?.addEventListener("input", () => {
+    const raw = idleSecondsInput.value.trim();
+    if (raw === "") return;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    const applied = onIdleSecondsChange(parsed);
+    syncIdleControls(Number.isFinite(applied) ? applied : parsed, { updateInputValue: false });
+  });
+
+  idleSecondsInput?.addEventListener("change", () => {
+    const raw = idleSecondsInput.value.trim();
+    const next = raw === "" ? lastEnabledIdleSeconds : normalizeIdleSeconds(raw);
+    const applied = onIdleSecondsChange(next);
+    syncIdleControls(Number.isFinite(applied) ? applied : next);
+  });
 
   if (startCameraBtn) {
     startCameraBtn.addEventListener("click", async () => {

@@ -48,6 +48,24 @@
             <line x1="19" y1="12" x2="23" y2="12"></line>
           </svg>
         </button>
+        <div id="idle-timer-control" class="idle-timer-control" title="Tiempo sin manos para centrar y girar automáticamente (0 = desactivado)">
+          <label class="idle-auto-toggle" for="idle-auto-checkbox">
+            <input id="idle-auto-checkbox" type="checkbox" checked>
+            <span>Auto</span>
+          </label>
+          <label class="idle-seconds-label" for="idle-seconds-input">Centrar y girar tras:</label>
+          <input
+            id="idle-seconds-input"
+            class="idle-seconds-input"
+            type="number"
+            min="0"
+            max="60"
+            step="0.5"
+            value="2"
+            aria-label="Segundos sin manos para centrar y girar"
+          >
+          <span class="idle-seconds-unit" aria-hidden="true">s</span>
+        </div>
         <div class="speckle-status-card" aria-live="polite">
           <div class="speckle-link-bar">
             <input
@@ -199,7 +217,7 @@
         </div>
         <div class="gesture-rule" data-rule="no-hand" data-alt-rule="idle">
           <span class="rule-icon" aria-hidden="true">🔄</span>
-          <span class="rule-text"><strong>Sin movimiento 2 s</strong> → giro automático</span>
+          <span class="rule-text"><strong>Sin manos <span id="guide-idle-seconds">2</span> s</strong> → centrar y giro automático</span>
         </div>
       </div>
 
