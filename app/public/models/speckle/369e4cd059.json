@@ -1,0 +1,23 @@
+{
+  "key": "complejo",
+  "projectId": "36245d37b1",
+  "modelId": "369e4cd059",
+  "versionId": "e35a73b0ae",
+  "updatedAt": "2026-12-05T09:18:14.148Z",
+  "name": "Modelo completo",
+  "glb": "models/speckle/369e4cd059.glb",
+  "glbSizeMB": 23.26,
+  "rawSizeMB": 256.3,
+  "profile": "balanced",
+  "stats": {
+    "meshCount": 444,
+    "instanceCount": 6028,
+    "materialCount": 348,
+    "uniqueVertexCount": 4604348,
+    "triangleCount": 10465910
+  },
+  "loadMs": 30186,
+  "totalMs": 40863,
+  "syncedAt": "2026-12-05T10:56:03.039Z",
+  "compressedAt": "2026-12-05T10:56:03.039Z"
+}

@@ -2,7 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { execFileSync } from "node:child_process";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import * as THREE from "three";
+import { NodeIO } from "@gltf-transform/core";
+import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import { dedup, flatten, join, weld, simplify, instance, meshopt } from "@gltf-transform/functions";
+import { MeshoptEncoder, MeshoptSimplifier } from "meshoptimizer";
 import {
     parseSpeckleUrl,
     getLatestSpeckleVersion,
@@ -33,11 +39,36 @@ if (typeof globalThis.FileReader === "undefined") {
     };
 }
 
+const COMPRESSION_PROFILES = {
+    balanced: {
+        simplifyRatio: 0.0,
+        simplifyError: 0.004,
+        simplifyLockBorder: true,
+        instanceMin: 4,
+        meshoptLevel: "high"
+    },
+    fast: {
+        simplifyRatio: 0.45,
+        simplifyError: 0.004,
+        simplifyLockBorder: true,
+        instanceMin: 6,
+        meshoptLevel: "high"
+    },
+    fidelity: {
+        simplifyRatio: 0.65,
+        simplifyError: 0.001,
+        simplifyLockBorder: true,
+        instanceMin: 5,
+        meshoptLevel: "high"
+    }
+};
+
 function parseCliArgs(argv = process.argv.slice(2)) {
     let onlyKey = null;
     let cliUrl = null;
     let force = false;
     let compressOnly = false;
+    let profile = "balanced";
 
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
@@ -51,6 +82,11 @@ function parseCliArgs(argv = process.argv.slice(2)) {
             i++;
         } else if (arg.startsWith("--url=")) {
             cliUrl = arg.slice("--url=".length) || null;
+        } else if (arg === "--profile") {
+            profile = (argv[i + 1] ?? "balanced").trim().toLowerCase();
+            i++;
+        } else if (arg.startsWith("--profile=")) {
+            profile = (arg.slice("--profile=".length) || "balanced").trim().toLowerCase();
         } else if (arg === "--force") {
             force = true;
         } else if (arg === "--compress-only") {
@@ -58,7 +94,13 @@ function parseCliArgs(argv = process.argv.slice(2)) {
         }
     }
 
-    return { onlyKey, cliUrl, force, compressOnly };
+    if (!COMPRESSION_PROFILES[profile]) {
+        throw new Error(
+            `[sync-speckle] Perfil inválido "--profile ${profile}". Opciones válidas: ${Object.keys(COMPRESSION_PROFILES).join(", ")}.`
+        );
+    }
+
+    return { onlyKey, cliUrl, force, compressOnly, profile };
 }
 
 function collectSceneStats(root) {
@@ -114,13 +156,70 @@ async function fileExists(filePath) {
     }
 }
 
-function compressGlbWithMeshopt(inputGlbPath, outputGlbPath) {
-    const cliPath = path.resolve(appRoot, "node_modules/@gltf-transform/cli/bin/cli.js");
-    execFileSync(
-        process.execPath,
-        [cliPath, "optimize", inputGlbPath, outputGlbPath, "--compress", "meshopt", "--simplify-error", "0.0001"],
-        { cwd: appRoot, stdio: "inherit" }
+async function validateAndMeasureGlb(glbPath) {
+    // GLTFLoader.loadImageSource consulta self.URL en Node al encontrar texturas de paleta
+    if (typeof globalThis.self === "undefined") {
+        globalThis.self = globalThis;
+    }
+    const buf = await fs.readFile(glbPath);
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+
+    const gltf = await new Promise((resolve, reject) => {
+        loader.parse(
+            buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+            "",
+            resolve,
+            reject
+        );
+    });
+
+    const scene = gltf?.scene || gltf?.scenes?.[0];
+    if (!scene) {
+        throw new Error(`[sync-speckle] GLB inválido sin escena 3D: ${glbPath}`);
+    }
+
+    const stats = collectSceneStats(scene);
+    disposeSpeckleModel(scene);
+    return {
+        bytes: buf.byteLength,
+        sizeMiB: Number((buf.byteLength / 1048576).toFixed(2)),
+        stats
+    };
+}
+
+async function compressGlbWithMeshopt(inputGlbPath, outputGlbPath, profile = "balanced") {
+    const cfg = COMPRESSION_PROFILES[profile] || COMPRESSION_PROFILES.balanced;
+    await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready, MeshoptSimplifier.ready]);
+
+    const io = new NodeIO()
+        .registerExtensions(ALL_EXTENSIONS)
+        .registerDependencies({
+            "meshopt.decoder": MeshoptDecoder,
+            "meshopt.encoder": MeshoptEncoder
+        });
+
+    const doc = await io.read(inputGlbPath);
+    const safeError = Math.min(0.004, cfg.simplifyError);
+    const simplifyRatio = cfg.simplifyRatio ?? 0.45;
+
+    await doc.transform(
+        dedup(),
+        flatten(),
+        join({ keepNamed: false }),
+        weld(),
+        simplify({
+            simplifier: MeshoptSimplifier,
+            ratio: simplifyRatio,
+            error: safeError,
+            lockBorder: true
+        }),
+        instance({ min: cfg.instanceMin }),
+        dedup(),
+        meshopt({ encoder: MeshoptEncoder, level: cfg.meshoptLevel })
     );
+
+    await io.write(outputGlbPath, doc);
 }
 
 async function resolveEntries({ onlyKey, cliUrl }) {
@@ -145,40 +244,46 @@ async function resolveEntries({ onlyKey, cliUrl }) {
     return entries;
 }
 
-async function compressOnlyEntry(entry) {
+async function compressOnlyEntry(entry, { profile = "balanced" } = {}) {
     const { modelId } = parseSpeckleUrl(entry.url);
     const glbOutPath = path.join(outDir, `${modelId}.glb`);
     const metaOutPath = path.join(outDir, `${modelId}.json`);
 
-    const before = (await fs.stat(glbOutPath)).size;
+    const beforeMetrics = await validateAndMeasureGlb(glbOutPath);
     const temporaryPath = path.join(outDir, `${modelId}.meshopt.tmp.glb`);
+    let afterMetrics;
     try {
-        compressGlbWithMeshopt(glbOutPath, temporaryPath);
+        await compressGlbWithMeshopt(glbOutPath, temporaryPath, profile);
+        afterMetrics = await validateAndMeasureGlb(temporaryPath);
         await fs.rename(temporaryPath, glbOutPath);
     } catch (error) {
         await fs.rm(temporaryPath, { force: true });
         throw error;
     }
 
-    const after = (await fs.stat(glbOutPath)).size;
     const existingMeta = (await readJsonSafe(metaOutPath)) || {};
     const metadata = {
         ...existingMeta,
         key: entry.key || existingMeta.key,
         modelId,
         glb: `models/speckle/${modelId}.glb`,
-        glbSizeMB: Number((after / (1024 * 1024)).toFixed(2)),
+        glbSizeMB: afterMetrics.sizeMiB,
+        profile,
+        stats: afterMetrics.stats,
         compressedAt: new Date().toISOString()
     };
     await fs.writeFile(metaOutPath, JSON.stringify(metadata, null, 2) + "\n", "utf8");
 
     console.log(
-        `[sync-speckle] [${entry.key}] GLB comprimido: ` +
-        `${(before / 1048576).toFixed(2)} MiB -> ${(after / 1048576).toFixed(2)} MiB`
+        `[sync-speckle] [${entry.key}] Perfil "${profile}" | ` +
+        `Tamaño: ${beforeMetrics.sizeMiB} MiB -> ${afterMetrics.sizeMiB} MiB | ` +
+        `Mallas: ${beforeMetrics.stats.meshCount} -> ${afterMetrics.stats.meshCount} | ` +
+        `Vértices: ${beforeMetrics.stats.uniqueVertexCount} -> ${afterMetrics.stats.uniqueVertexCount} | ` +
+        `Triángulos: ${beforeMetrics.stats.triangleCount} -> ${afterMetrics.stats.triangleCount}`
     );
 }
 
-async function syncEntry(entry, { force }) {
+async function syncEntry(entry, { force, profile = "balanced" }) {
     const url = typeof entry?.url === "string" ? entry.url.trim() : "";
     if (!url) {
         console.warn(`[sync-speckle] Aviso: entrada "${entry?.key || "(sin key)"}" sin URL; se omite.`);
@@ -206,6 +311,7 @@ async function syncEntry(entry, { force }) {
     const tLoad0 = performance.now();
     const loaded = await loadSpeckleModel(url, {
         latestVersion: latest,
+        optimizeMaterials: false,
         onProgress: ({ progress }) => {
             if (progress === 1) {
                 console.log(`[sync-speckle] [${entry.key}] Descarga y construcción 3D completada.`);
@@ -231,9 +337,15 @@ async function syncEntry(entry, { force }) {
         rawSizeMB = Number((glbBuffer.byteLength / (1024 * 1024)).toFixed(2));
         await fs.writeFile(rawTmpPath, Buffer.from(glbBuffer));
 
-        console.log(`[sync-speckle] [${entry.key}] Comprimiendo con Meshopt (${rawSizeMB} MiB sin comprimir)...`);
-        compressGlbWithMeshopt(rawTmpPath, meshoptTmpPath);
+        console.log(`[sync-speckle] [${entry.key}] Comprimiendo con Meshopt (perfil "${profile}", ${rawSizeMB} MiB sin comprimir)...`);
+        await compressGlbWithMeshopt(rawTmpPath, meshoptTmpPath, profile);
+        const finalMetrics = await validateAndMeasureGlb(meshoptTmpPath);
         await fs.rename(meshoptTmpPath, glbOutPath);
+        stats.meshCount = finalMetrics.stats.meshCount;
+        stats.instanceCount = finalMetrics.stats.instanceCount;
+        stats.materialCount = finalMetrics.stats.materialCount;
+        stats.uniqueVertexCount = finalMetrics.stats.uniqueVertexCount;
+        stats.triangleCount = finalMetrics.stats.triangleCount;
     } finally {
         await fs.rm(rawTmpPath, { force: true });
         await fs.rm(meshoptTmpPath, { force: true });
@@ -255,6 +367,7 @@ async function syncEntry(entry, { force }) {
         glb: `models/speckle/${modelId}.glb`,
         glbSizeMB,
         rawSizeMB,
+        profile,
         stats,
         loadMs,
         totalMs,
@@ -282,9 +395,9 @@ async function main() {
                 console.warn(`[sync-speckle] Aviso: entrada "${entry?.key || "(sin key)"}" sin URL; se omite.`);
                 continue;
             }
-            await compressOnlyEntry(entry);
+            await compressOnlyEntry(entry, { profile: args.profile });
         } else {
-            await syncEntry(entry, { force: args.force });
+            await syncEntry(entry, { force: args.force, profile: args.profile });
         }
     }
 }

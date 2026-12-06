@@ -6,7 +6,9 @@ import {
     unitScaleFactor,
     triangulateSpeckleFaces,
     decodeSgeoMesh,
+    getLatestSpeckleVersion,
     loadSpeckleLocalCopy,
+    loadSpeckleModel,
     disposeSpeckleModel
 } from "../src/speckle-loader.js";
 
@@ -26,6 +28,18 @@ console.log("Iniciando pruebas unitarias de speckle-loader...");
     assert.equal(noToken.projectId, "proj1");
     assert.equal(noToken.modelId, "mod2");
     assert.equal(noToken.token, null);
+
+    const embedWithHash = parseSpeckleUrl(
+        "https://app.speckle.systems/projects/f7b1da41ac/models/b94f356e70?embedToken=tok_embed_1#embed=%7B%22isEnabled%22%3Atrue%7D"
+    );
+    assert.equal(embedWithHash.projectId, "f7b1da41ac");
+    assert.equal(embedWithHash.modelId, "b94f356e70");
+    assert.equal(embedWithHash.token, "tok_embed_1");
+
+    const hashToken = parseSpeckleUrl(
+        "https://app.speckle.systems/projects/f7b1da41ac/models/b94f356e70#access_token=tok_hash_2"
+    );
+    assert.equal(hashToken.token, "tok_hash_2");
 
     assert.throws(() => parseSpeckleUrl(""));
     assert.throws(() => parseSpeckleUrl("not-a-url"));
@@ -113,6 +127,16 @@ console.log("Iniciando pruebas unitarias de speckle-loader...");
     const decoded = decodeSgeoMesh(bytes);
     assert.deepEqual(Array.from(decoded.vertices), verts);
     assert.deepEqual(Array.from(decoded.faces), faces);
+
+    // Patrón real de aff8a2f91c (Edificio Educación): offset 4 = 1 (mesh), offset 8 = 6 (unidades ft)
+    dv.setUint32(8, 6, true);
+    const decodedFt = decodeSgeoMesh(bytes);
+    assert.deepEqual(Array.from(decodedFt.vertices), verts);
+    assert.deepEqual(Array.from(decodedFt.faces), faces);
+
+    // Subtipo no-malla (ej. 257 = line) debe seguir rechazándose
+    dv.setUint32(4, 257, true);
+    assert.throws(() => decodeSgeoMesh(bytes), /no soportado/i);
 
     assert.throws(() => decodeSgeoMesh(new Uint8Array(10)));
     const badMagic = new Uint8Array(24);
@@ -220,9 +244,205 @@ console.log("Iniciando pruebas unitarias de speckle-loader...");
         assert.equal(resB.source, "cache");
         assert.equal(resB.versionId, "vB");
         assert.equal(resB.name, "Modelo B");
+
+        // 9. Propiedades de optimización de render en la escena normalizada
+        let checkedMeshes = 0;
+        resA.object3d.traverse((child) => {
+            if (child !== resA.object3d) {
+                assert.equal(child.matrixAutoUpdate, false);
+                assert.equal(child.castShadow, false);
+                assert.equal(child.receiveShadow, false);
+                assert.equal(child.frustumCulled, true);
+            }
+            if (child.isMesh) {
+                checkedMeshes++;
+                assert.ok(child.geometry.boundingSphere !== null);
+                assert.ok(child.geometry.boundingBox !== null);
+            }
+        });
+        assert.ok(checkedMeshes > 0);
+
         disposeSpeckleModel(resA.object3d);
         disposeSpeckleModel(resB.object3d);
     } finally {
+        globalThis.indexedDB = prevIndexedDb;
+    }
+}
+
+// 10. Manejo claro de error 401 / "You are not logged in to this server"
+{
+    const prevFetch = globalThis.fetch;
+    const prevIndexedDb = globalThis.indexedDB;
+    globalThis.indexedDB = undefined;
+
+    try {
+        // Caso A: HTTP 401 con cuerpo GraphQL
+        globalThis.fetch = async () => new Response(
+            JSON.stringify({
+                errors: [{
+                    message: "You are not logged in to this server",
+                    extensions: { code: "UNAUTHORIZED" }
+                }]
+            }),
+            { status: 401, headers: { "Content-Type": "application/json" } }
+        );
+
+        await assert.rejects(
+            () => getLatestSpeckleVersion("https://app.speckle.systems/projects/privProj/models/privMod"),
+            (err) => {
+                assert.equal(err.isAuthError, true);
+                assert.match(err.message, /privado/i);
+                assert.match(err.message, /embedToken/i);
+                return true;
+            }
+        );
+
+        // Caso B: HTTP 200 con error GraphQL "You are not logged in" + loadSpeckleModel sin caché ni GLB local
+        globalThis.fetch = async (input) => {
+            const url = String(input);
+            if (url.endsWith("/graphql")) {
+                return new Response(
+                    JSON.stringify({
+                        errors: [{ message: "You are not logged in to this server" }]
+                    }),
+                    { status: 200, headers: { "Content-Type": "application/json" } }
+                );
+            }
+            return new Response("Not Found", { status: 404 });
+        };
+
+        await assert.rejects(
+            () => loadSpeckleModel("https://app.speckle.systems/projects/privProj/models/privMod"),
+            (err) => {
+                assert.equal(err.isAuthError, true);
+                assert.match(err.message, /privado/i);
+                assert.match(err.message, /embedToken/i);
+                assert.ok(!err.message.includes("Falló carga en vivo"), "No debe envolver el error de autenticación");
+                return true;
+            }
+        );
+    } finally {
+        globalThis.fetch = prevFetch;
+        globalThis.indexedDB = prevIndexedDb;
+    }
+}
+
+// 11. Prioridad del GLB empaquetado optimizado sobre caché IndexedDB de misma versión
+{
+    const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
+    if (typeof globalThis.FileReader === "undefined") {
+        globalThis.FileReader = class NodeFileReader {
+            readAsArrayBuffer(blob) {
+                blob.arrayBuffer().then((buf) => {
+                    this.result = buf;
+                    this.onloadend?.({ target: this });
+                    this.onload?.({ target: this });
+                });
+            }
+        };
+    }
+
+    const tempMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0x112233 })
+    );
+    const exporter = new GLTFExporter();
+    const glbArrayBuf = await exporter.parseAsync(tempMesh, { binary: true });
+    disposeSpeckleModel(tempMesh);
+
+    const storeMap = new Map([
+        [
+            "projX:testBundled",
+            {
+                key: "projX:testBundled",
+                name: "Cache Crudo",
+                versionId: "v100",
+                updatedAt: "2026-12-05T10:00:00.000Z",
+                groups: {
+                    merged: [
+                        {
+                            material: { colorHex: 0xff0000, opacity: 1, metalness: 0, roughness: 0.8, emissiveHex: 0 },
+                            positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+                            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+                            indices: new Uint32Array([0, 1, 2])
+                        }
+                    ],
+                    instanced: []
+                }
+            }
+        ]
+    ]);
+
+    const prevFetch = globalThis.fetch;
+    const prevIndexedDb = globalThis.indexedDB;
+
+    globalThis.indexedDB = {
+        open() {
+            const req = {
+                result: {
+                    objectStoreNames: { contains: () => true },
+                    transaction() {
+                        return {
+                            objectStore() {
+                                return {
+                                    get(key) {
+                                        const getReq = { result: storeMap.get(key) ?? null };
+                                        queueMicrotask(() => getReq.onsuccess?.());
+                                        return getReq;
+                                    }
+                                };
+                            }
+                        };
+                    },
+                    close() {}
+                }
+            };
+            queueMicrotask(() => req.onsuccess?.());
+            return req;
+        }
+    };
+
+    globalThis.fetch = async (input) => {
+        const u = String(input);
+        if (u.includes("models/speckle/testBundled.json")) {
+            return new Response(
+                JSON.stringify({
+                    modelId: "testBundled",
+                    versionId: "v100",
+                    updatedAt: "2026-12-05T10:00:00.000Z",
+                    name: "Bundled Optimizado"
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+        }
+        if (u.includes("models/speckle/testBundled.glb")) {
+            return new Response(glbArrayBuf, {
+                status: 200,
+                headers: { "Content-Type": "model/gltf-binary" }
+            });
+        }
+        return new Response("Not Found", { status: 404 });
+    };
+
+    try {
+        // Misma versión -> debe priorizar el GLB empaquetado optimizado sobre IndexedDB
+        const resSame = await loadSpeckleLocalCopy("https://app.speckle.systems/projects/projX/models/testBundled");
+        assert.equal(resSame.source, "bundled");
+        assert.equal(resSame.versionId, "v100");
+        disposeSpeckleModel(resSame.object3d);
+
+        // Versión más nueva en IndexedDB -> debe usar IndexedDB
+        storeMap.set("projX:testBundled", {
+            ...storeMap.get("projX:testBundled"),
+            versionId: "v200",
+            updatedAt: "2026-12-06T00:00:00.000Z"
+        });
+        const resNewer = await loadSpeckleLocalCopy("https://app.speckle.systems/projects/projX/models/testBundled");
+        assert.equal(resNewer.source, "cache");
+        assert.equal(resNewer.versionId, "v200");
+        disposeSpeckleModel(resNewer.object3d);
+    } finally {
+        globalThis.fetch = prevFetch;
         globalThis.indexedDB = prevIndexedDb;
     }
 }

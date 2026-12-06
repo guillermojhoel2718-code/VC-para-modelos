@@ -1,0 +1,23 @@
+{
+  "key": "educacion",
+  "projectId": "7f8f4ae3e2",
+  "modelId": "aff8a2f91c",
+  "versionId": "45fb783d7d",
+  "updatedAt": "2026-12-05T09:28:28.764Z",
+  "name": "Edificio educacion",
+  "glb": "models/speckle/aff8a2f91c.glb",
+  "glbSizeMB": 5.48,
+  "rawSizeMB": 76.73,
+  "profile": "balanced",
+  "stats": {
+    "meshCount": 225,
+    "instanceCount": 8428,
+    "materialCount": 181,
+    "uniqueVertexCount": 942210,
+    "triangleCount": 2247225
+  },
+  "loadMs": 9593,
+  "totalMs": 13345,
+  "syncedAt": "2026-12-05T10:56:16.387Z",
+  "compressedAt": "2026-12-05T10:56:16.387Z"
+}

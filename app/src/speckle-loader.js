@@ -12,8 +12,60 @@ import {
 
 const DEFAULT_TARGET_SIZE = 16;
 const IDB_NAME = "sanluis-speckle-cache";
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const IDB_STORE = "models";
+const YIELD_BUDGET_MS = 14;
+const SPECKLE_AUTH_ERROR_MESSAGE =
+    "Este proyecto de Speckle es privado (sin sesión). Activa 'Link shareable' en Speckle o pega el enlace con ?embedToken=...";
+
+function createSpeckleAuthError(detail = "") {
+    const err = new Error(SPECKLE_AUTH_ERROR_MESSAGE);
+    err.name = "SpeckleAuthError";
+    err.isAuthError = true;
+    err.code = "SPECKLE_AUTH_ERROR";
+    if (detail) err.causeDetail = detail;
+    return err;
+}
+
+function isAuthErrorPayload(message = "", code = "") {
+    const normalizedCode = String(code || "").toUpperCase();
+    if (
+        normalizedCode === "UNAUTHORIZED" ||
+        normalizedCode === "FORBIDDEN" ||
+        normalizedCode === "UNAUTHENTICATED"
+    ) {
+        return true;
+    }
+    return /you are not logged in|unauthorized|forbidden|unauthenticated|authentication required|not authorized|invalid.*token/i.test(
+        String(message || "")
+    );
+}
+
+function isSpeckleAuthError(err) {
+    if (!err) return false;
+    if (err.isAuthError || err.code === "SPECKLE_AUTH_ERROR") return true;
+    return isAuthErrorPayload(err.message, err.code);
+}
+
+function yieldToMain() {
+    return new Promise((resolve) => {
+        setTimeout(resolve, 0);
+    });
+}
+
+function createYieldController(onProgress) {
+    const state = { lastYield: performance.now() };
+    return async (progress) => {
+        const now = performance.now();
+        if (now - state.lastYield >= YIELD_BUDGET_MS) {
+            if (typeof progress === "number") {
+                emitProgress(onProgress, progress);
+            }
+            await yieldToMain();
+            state.lastYield = performance.now();
+        }
+    };
+}
 
 const UNIT_TO_METERS = {
     m: 1,
@@ -71,11 +123,25 @@ export function parseSpeckleUrl(url) {
 
     const projectId = decodeURIComponent(match[1]);
     const modelId = decodeURIComponent(match[2]).split("@")[0];
-    const token =
+
+    let token =
         parsed.searchParams.get("embedToken") ||
         parsed.searchParams.get("token") ||
         parsed.searchParams.get("access_token") ||
         null;
+
+    if (!token && parsed.hash && parsed.hash.includes("=")) {
+        try {
+            const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+            token =
+                hashParams.get("embedToken") ||
+                hashParams.get("token") ||
+                hashParams.get("access_token") ||
+                null;
+        } catch {
+            // Ignorar hashes que no tengan formato clave=valor (ej. #embed={...})
+        }
+    }
 
     return {
         server: parsed.origin,
@@ -162,9 +228,11 @@ export function decodeSgeoMesh(rawBytes) {
         throw new Error("[speckle-loader] Cabecera SGEO inválida.");
     }
 
-    const geomType = dv.getUint32(8, true);
-    if (geomType !== 3) {
-        throw new Error(`[speckle-loader] Tipo SGEO no soportado para malla: ${geomType}.`);
+    const versionAndSubtype = dv.getUint32(4, true);
+    const sgeoSubtype = versionAndSubtype >>> 8;
+    // En SGEO, subtype 0 corresponde a malla (line=1, curve=4, arc=5); el campo en offset 8 varía según unidades (3=m, 6=ft)
+    if (sgeoSubtype !== 0) {
+        throw new Error(`[speckle-loader] Tipo SGEO no soportado para malla: ${versionAndSubtype}.`);
     }
 
     const vertCount = dv.getUint32(16, true);
@@ -242,13 +310,29 @@ export async function getLatestSpeckleVersion(url, { signal } = {}) {
         signal
     });
 
+    if (response.status === 401 || response.status === 403) {
+        let detail = `HTTP ${response.status}`;
+        try {
+            const errPayload = await response.json();
+            const firstMsg = errPayload?.errors?.[0]?.message;
+            if (firstMsg) detail = firstMsg;
+        } catch {
+            // Ignorar cuerpo no JSON en respuestas 401/403
+        }
+        throw createSpeckleAuthError(detail);
+    }
+
     if (!response.ok) {
         throw new Error(`[speckle-loader] Error GraphQL HTTP ${response.status}`);
     }
 
     const payload = await response.json();
     if (Array.isArray(payload.errors) && payload.errors.length > 0) {
-        throw new Error(`[speckle-loader] GraphQL: ${payload.errors[0].message}`);
+        const firstError = payload.errors[0];
+        if (isAuthErrorPayload(firstError?.message, firstError?.extensions?.code)) {
+            throw createSpeckleAuthError(firstError?.message);
+        }
+        throw new Error(`[speckle-loader] GraphQL: ${firstError.message}`);
     }
 
     const project = payload?.data?.project;
@@ -298,6 +382,9 @@ function materialKeyFromDescriptor(desc) {
 
 function createThreeMaterial(desc) {
     const transparent = desc.opacity < 0.999;
+    // Decisión arquitectónica: se conserva DoubleSide porque Revit/Speckle exporta muros delgados,
+    // cubiertas, vidrios de una cara y familias espejadas con normales invertidas; usar FrontSide
+    // ocultaría paredes y losas según el ángulo de cámara.
     return new THREE.MeshStandardMaterial({
         name: desc.name,
         color: desc.colorHex,
@@ -330,10 +417,14 @@ function buildBufferGeometryFromSpeckleMesh(vertices, faces, scale = 1, matrix4 
     return geometry;
 }
 
-function mergeBucketsToSerializableGroups(buckets) {
+async function mergeBucketsToSerializableGroups(buckets, onProgress, progressStart = 0.88, progressEnd = 0.94) {
     const groups = [];
+    const totalBuckets = Math.max(1, buckets.size);
+    const maybeYield = createYieldController(onProgress);
+    let processed = 0;
 
     for (const bucket of buckets.values()) {
+        processed++;
         if (bucket.geometries.length === 0) continue;
 
         let merged;
@@ -359,12 +450,14 @@ function mergeBucketsToSerializableGroups(buckets) {
         });
 
         merged.dispose();
+        const frac = processed / totalBuckets;
+        await maybeYield(progressStart + (progressEnd - progressStart) * frac);
     }
 
     return groups;
 }
 
-function buildThreeGroupFromSerializable(payload, modelName) {
+async function buildThreeGroupFromSerializable(payload, modelName, { onProgress, progressStart = 0.94, progressEnd = 0.99 } = {}) {
     // Compatibilidad con formato antiguo (array directo) o nuevo ({ merged, instanced })
     const mergedList = Array.isArray(payload) ? payload : (payload?.merged || []);
     const instancedList = Array.isArray(payload) ? [] : (payload?.instanced || []);
@@ -383,7 +476,12 @@ function buildThreeGroupFromSerializable(payload, modelName) {
         return material;
     };
 
+    const totalItems = Math.max(1, mergedList.length + instancedList.length);
+    const maybeYield = createYieldController(onProgress);
+    let processed = 0;
+
     for (const entry of mergedList) {
+        processed++;
         if (!entry.positions || entry.positions.length === 0) continue;
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(entry.positions, 3));
@@ -395,13 +493,18 @@ function buildThreeGroupFromSerializable(payload, modelName) {
         if (entry.indices && entry.indices.length > 0) {
             geometry.setIndex(new THREE.BufferAttribute(entry.indices, 1));
         }
+        geometry.computeBoundingBox();
+        geometry.computeBoundingSphere();
         const mesh = new THREE.Mesh(geometry, getMat(entry.material));
         mesh.name = entry.material.name || "SpeckleMesh";
         root.add(mesh);
+
+        await maybeYield(progressStart + (progressEnd - progressStart) * (processed / totalItems));
     }
 
     const tmpMatrix = new THREE.Matrix4();
     for (const entry of instancedList) {
+        processed++;
         if (!entry.positions || entry.positions.length === 0 || !entry.matrices?.length) continue;
         const count = Math.floor(entry.matrices.length / 16);
         if (count <= 0) continue;
@@ -416,6 +519,8 @@ function buildThreeGroupFromSerializable(payload, modelName) {
         if (entry.indices && entry.indices.length > 0) {
             geometry.setIndex(new THREE.BufferAttribute(entry.indices, 1));
         }
+        geometry.computeBoundingBox();
+        geometry.computeBoundingSphere();
 
         const instMesh = new THREE.InstancedMesh(geometry, getMat(entry.material), count);
         instMesh.name = entry.material.name || "SpeckleInstancedMesh";
@@ -427,6 +532,8 @@ function buildThreeGroupFromSerializable(payload, modelName) {
         instMesh.computeBoundingBox();
         instMesh.computeBoundingSphere();
         root.add(instMesh);
+
+        await maybeYield(progressStart + (progressEnd - progressStart) * (processed / totalItems));
     }
 
     return root;
@@ -454,6 +561,9 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
         headers: buildAuthHeaders(token),
         signal
     });
+    if (res.status === 401 || res.status === 403) {
+        throw createSpeckleAuthError(`HTTP ${res.status} al listar artefactos`);
+    }
     if (!res.ok) {
         throw new Error(`[speckle-loader] Error al listar artefactos HTTP ${res.status}`);
     }
@@ -463,9 +573,10 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
         throw new Error("[speckle-loader] La versión no contiene artefactos Parquet.");
     }
 
-    const findFile = (suffix) => {
+    const findFile = (suffix, required = true) => {
         const found = files.find((f) => f.name.endsWith(suffix));
         if (!found?.url) {
+            if (!required) return null;
             throw new Error(`[speckle-loader] Falta el artefacto requerido "${suffix}".`);
         }
         return found.url;
@@ -474,26 +585,32 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
     const nodesUrl = findFile("envelope.nodes.parquet");
     const relsUrl = findFile("envelope.relations.parquet");
     const geomsUrl = findFile("geometries.parquet");
+    const nodeKindsUrl = findFile("envelope.node_kinds.parquet", false);
+    const relTypesUrl = findFile("envelope.rel_types.parquet", false);
 
-    // Descargar los 3 archivos Parquet en paralelo (las URLs prefirmadas no llevan token Speckle)
-    const [nodesBuf, relsBuf, geomsBuf] = await Promise.all([
-        fetch(nodesUrl, { signal }).then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status} leyendo nodes.parquet`);
-            return r.arrayBuffer();
-        }),
-        fetch(relsUrl, { signal }).then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status} leyendo relations.parquet`);
-            return r.arrayBuffer();
-        }),
-        fetch(geomsUrl, { signal }).then((r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status} leyendo geometries.parquet`);
-            return r.arrayBuffer();
-        })
+    // Descargar los archivos Parquet en paralelo (las URLs prefirmadas no llevan token Speckle)
+    const fetchParquet = async (fileUrl, label) => {
+        const r = await fetch(fileUrl, { signal });
+        if (r.status === 401 || r.status === 403) {
+            throw createSpeckleAuthError(`HTTP ${r.status} leyendo ${label}`);
+        }
+        if (!r.ok) {
+            throw new Error(`HTTP ${r.status} leyendo ${label}`);
+        }
+        return r.arrayBuffer();
+    };
+
+    const [nodesBuf, relsBuf, geomsBuf, nodeKindsBuf, relTypesBuf] = await Promise.all([
+        fetchParquet(nodesUrl, "nodes.parquet"),
+        fetchParquet(relsUrl, "relations.parquet"),
+        fetchParquet(geomsUrl, "geometries.parquet"),
+        nodeKindsUrl ? fetchParquet(nodeKindsUrl, "node_kinds.parquet").catch(() => null) : Promise.resolve(null),
+        relTypesUrl ? fetchParquet(relTypesUrl, "rel_types.parquet").catch(() => null) : Promise.resolve(null)
     ]);
 
     emitProgress(onProgress, 0.55);
 
-    const [nodes, rels, geoms] = await Promise.all([
+    const [nodes, rels, geoms, nodeKindsRows, relTypesRows] = await Promise.all([
         parquetReadObjects({
             file: nodesBuf,
             compressors,
@@ -509,32 +626,55 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
             compressors,
             columns: ["geometryIndex", "content", "type"],
             utf8: false
-        })
+        }),
+        nodeKindsBuf ? parquetReadObjects({ file: nodeKindsBuf, compressors }).catch(() => []) : Promise.resolve([]),
+        relTypesBuf ? parquetReadObjects({ file: relTypesBuf, compressors }).catch(() => []) : Promise.resolve([])
     ]);
 
     emitProgress(onProgress, 0.72);
 
-    const nodeById = new Map();
-    for (const n of nodes) nodeById.set(n.id, n);
-
-    // rel=4: DEFINES (definitionNode -> geometryIndex), rel=5: HAS_MATERIAL (geometryIndex -> materialNode)
-    const defToGeom = new Map();
-    const geomToMat = new Map();
-    for (const r of rels) {
-        if (r.rel === 4) {
-            let list = defToGeom.get(r.src);
-            if (!list) {
-                list = [];
-                defToGeom.set(r.src, list);
-            }
-            list.push(r.dst);
-        } else if (r.rel === 5) {
-            geomToMat.set(r.src, r.dst);
+    let instanceKind = 2;
+    for (const nk of nodeKindsRows || []) {
+        if (String(nk?.name || "").toUpperCase() === "INSTANCE" && nk?.kind != null) {
+            instanceKind = Number(nk.kind);
         }
     }
 
+    let definesRel = 4;
+    let hasMaterialRel = 5;
+    for (const rt of relTypesRows || []) {
+        const name = String(rt?.name || "").toUpperCase();
+        if (name === "DEFINES" && rt?.rel != null) definesRel = Number(rt.rel);
+        else if (name === "HAS_MATERIAL" && rt?.rel != null) hasMaterialRel = Number(rt.rel);
+    }
+
+    const nodeById = new Map();
+    for (const n of nodes) nodeById.set(Number(n.id), n);
+
+    // DEFINES (definitionNode -> geometryIndex), HAS_MATERIAL (geometryIndex -> materialNode)
+    const defToGeom = new Map();
+    const geomToMat = new Map();
+    for (const r of rels) {
+        const relType = Number(r.rel);
+        const src = Number(r.src);
+        const dst = Number(r.dst);
+        if (relType === definesRel) {
+            let list = defToGeom.get(src);
+            if (!list) {
+                list = [];
+                defToGeom.set(src, list);
+            }
+            list.push(dst);
+        } else if (relType === hasMaterialRel) {
+            geomToMat.set(src, dst);
+        }
+    }
+
+    const maybeYield = createYieldController(onProgress);
     const decodedMeshes = new Map();
-    for (const g of geoms) {
+    const totalGeoms = Math.max(1, geoms.length);
+    for (let i = 0; i < geoms.length; i++) {
+        const g = geoms[i];
         if (g.type !== "mesh" || !g.content) continue;
         const idx = Number(g.geometryIndex);
         try {
@@ -542,18 +682,25 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
         } catch {
             // Ignorar geometrías corruptas individuales sin abortar toda la escena
         }
+        if ((i & 31) === 31) {
+            await maybeYield(0.72 + 0.06 * ((i + 1) / totalGeoms));
+        }
     }
+    emitProgress(onProgress, 0.78);
 
     const defaultDescriptor = createMaterialDescriptor(null);
     const buckets = new Map();
     const usedDefs = new Set();
 
-    // Agrupar instancias por (def_ref, scale) para usar InstancedMesh cuando se repiten
+    // Agrupar instancias por (def_ref, scale) para usar InstancedMesh solo cuando haya suficiente repetición
+    const INSTANCE_MERGE_THRESHOLD = 16;
+    const MAX_BAKED_INSTANCE_TRIS = 120000;
     const instancesByDef = new Map();
     for (const n of nodes) {
-        if (n.kind !== 2) continue;
-        if (!defToGeom.has(n.def_ref)) continue;
-        usedDefs.add(n.def_ref);
+        if (Number(n.kind) !== instanceKind) continue;
+        const defRef = Number(n.def_ref);
+        if (!defToGeom.has(defRef)) continue;
+        usedDefs.add(defRef);
 
         const scale = unitScaleFactor(n.units);
         const matrix = new THREE.Matrix4();
@@ -561,38 +708,53 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
             const m = n.transform.split(",").map(Number);
             if (m.length === 16 && m.every(Number.isFinite)) {
                 matrix.set(
-                    m[0], m[1], m[2], m[3],
-                    m[4], m[5], m[6], m[7],
-                    m[8], m[9], m[10], m[11],
+                    m[0], m[1], m[2], m[3] * scale,
+                    m[4], m[5], m[6], m[7] * scale,
+                    m[8], m[9], m[10], m[11] * scale,
                     m[12], m[13], m[14], m[15]
                 );
             }
         }
 
-        const key = `${n.def_ref}:${scale}`;
+        const key = `${defRef}:${scale}`;
         let list = instancesByDef.get(key);
         if (!list) {
-            list = { defRef: n.def_ref, scale, matrices: [] };
+            list = { defRef, scale, matrices: [] };
             instancesByDef.set(key, list);
         }
         list.matrices.push(matrix);
     }
 
     const instanced = [];
+    const totalDefs = Math.max(1, instancesByDef.size);
+    let processedDefs = 0;
     for (const { defRef, scale, matrices } of instancesByDef.values()) {
+        processedDefs++;
         const geomIndices = defToGeom.get(defRef);
         if (!geomIndices) continue;
 
-        if (matrices.length === 1) {
-            // Instancia única: hornear matriz y fusionar por material para minimizar draw calls
-            for (const geomIdx of geomIndices) {
-                const decoded = decodedMeshes.get(geomIdx);
-                if (!decoded) continue;
-                const matNodeId = geomToMat.get(geomIdx);
-                const matNode = matNodeId !== undefined ? nodeById.get(matNodeId) : null;
-                const descriptor = matNode ? createMaterialDescriptor(matNode) : defaultDescriptor;
-                const geometry = buildBufferGeometryFromSpeckleMesh(decoded.vertices, decoded.faces, scale, matrices[0]);
-                addGeometryToBuckets(buckets, descriptor, geometry);
+        let approxFaces = 0;
+        for (const geomIdx of geomIndices) {
+            const decoded = decodedMeshes.get(geomIdx);
+            if (decoded) approxFaces += Math.floor(decoded.faces.length / 4);
+        }
+
+        // Reducción agresiva de draw calls: hornear y fusionar por material si hay < 16 instancias pequeñas/medianas
+        const shouldBakeToBuckets =
+            matrices.length === 1 ||
+            (matrices.length < INSTANCE_MERGE_THRESHOLD && approxFaces * matrices.length <= MAX_BAKED_INSTANCE_TRIS);
+
+        if (shouldBakeToBuckets) {
+            for (const matrix of matrices) {
+                for (const geomIdx of geomIndices) {
+                    const decoded = decodedMeshes.get(geomIdx);
+                    if (!decoded) continue;
+                    const matNodeId = geomToMat.get(geomIdx);
+                    const matNode = matNodeId !== undefined ? nodeById.get(matNodeId) : null;
+                    const descriptor = matNode ? createMaterialDescriptor(matNode) : defaultDescriptor;
+                    const geometry = buildBufferGeometryFromSpeckleMesh(decoded.vertices, decoded.faces, scale, matrix);
+                    addGeometryToBuckets(buckets, descriptor, geometry);
+                }
             }
         } else {
             // Múltiples instancias: compartir geometría vía InstancedMesh
@@ -627,10 +789,14 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
                 geometry.dispose();
             }
         }
+        await maybeYield(0.78 + 0.07 * (processedDefs / totalDefs));
     }
 
     // Respaldo para definiciones directas sin instancia asociada
+    const totalFallbackDefs = Math.max(1, defToGeom.size);
+    let processedFallback = 0;
     for (const [defId, geomIndices] of defToGeom.entries()) {
+        processedFallback++;
         if (usedDefs.has(defId)) continue;
         for (const geomIdx of geomIndices) {
             const decoded = decodedMeshes.get(geomIdx);
@@ -641,11 +807,12 @@ async function loadBundleArtifacts({ server, projectId, modelId, token, versionI
             const geometry = buildBufferGeometryFromSpeckleMesh(decoded.vertices, decoded.faces, 1, null);
             addGeometryToBuckets(buckets, descriptor, geometry);
         }
+        await maybeYield(0.85 + 0.03 * (processedFallback / totalFallbackDefs));
     }
 
     emitProgress(onProgress, 0.88);
     return {
-        merged: mergeBucketsToSerializableGroups(buckets),
+        merged: await mergeBucketsToSerializableGroups(buckets, onProgress, 0.88, 0.94),
         instanced
     };
 }
@@ -660,6 +827,9 @@ async function loadLegacyObjectGraph({ server, projectId, token, referencedObjec
         headers: buildAuthHeaders(token, { Accept: "text/plain" }),
         signal
     });
+    if (res.status === 401 || res.status === 403) {
+        throw createSpeckleAuthError(`HTTP ${res.status} leyendo /objects`);
+    }
     if (!res.ok) {
         throw new Error(`[speckle-loader] Error REST /objects HTTP ${res.status}`);
     }
@@ -667,8 +837,12 @@ async function loadLegacyObjectGraph({ server, projectId, token, referencedObjec
     const text = await res.text();
     emitProgress(onProgress, 0.55);
 
+    const maybeYield = createYieldController(onProgress);
     const objectMap = new Map();
-    for (const line of text.split("\n")) {
+    const lines = text.split("\n");
+    const totalLines = Math.max(1, lines.length);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
         if (!line.trim()) continue;
         const tabIdx = line.indexOf("\t");
         const jsonPart = tabIdx >= 0 ? line.slice(tabIdx + 1) : line;
@@ -677,6 +851,9 @@ async function loadLegacyObjectGraph({ server, projectId, token, referencedObjec
             if (obj?.id) objectMap.set(obj.id, obj);
         } catch {
             // Ignorar líneas no JSON
+        }
+        if ((i & 127) === 127) {
+            await maybeYield(0.55 + 0.10 * ((i + 1) / totalLines));
         }
     }
 
@@ -691,48 +868,58 @@ async function loadLegacyObjectGraph({ server, projectId, token, referencedObjec
         return val;
     }
 
-    function walk(rawObj, parentMatrix) {
-        const obj = resolveRef(rawObj);
-        if (!obj || typeof obj !== "object") return;
-        if (obj.id && visited.has(obj.id)) return;
-        if (obj.id) visited.add(obj.id);
+    const root = objectMap.get(referencedObject);
+    if (root) {
+        const stack = [{ rawObj: root, parentMatrix: null }];
+        const approxTotalNodes = Math.max(1, objectMap.size);
+        let walkedNodes = 0;
 
-        let localMatrix = parentMatrix;
-        if (Array.isArray(obj.transform?.matrix) && obj.transform.matrix.length === 16) {
-            const m = obj.transform.matrix;
-            const mat = new THREE.Matrix4().set(
-                m[0], m[1], m[2], m[3],
-                m[4], m[5], m[6], m[7],
-                m[8], m[9], m[10], m[11],
-                m[12], m[13], m[14], m[15]
-            );
-            localMatrix = parentMatrix ? parentMatrix.clone().multiply(mat) : mat;
-        }
+        while (stack.length > 0) {
+            const { rawObj, parentMatrix } = stack.pop();
+            const obj = resolveRef(rawObj);
+            if (!obj || typeof obj !== "object") continue;
+            if (obj.id && visited.has(obj.id)) continue;
+            if (obj.id) visited.add(obj.id);
+            walkedNodes++;
 
-        if (Array.isArray(obj.vertices) && Array.isArray(obj.faces)) {
-            const scale = unitScaleFactor(obj.units);
-            const matObj = resolveRef(obj.renderMaterial);
-            const descriptor = matObj ? createMaterialDescriptor(matObj) : defaultDescriptor;
-            const geometry = buildBufferGeometryFromSpeckleMesh(obj.vertices, obj.faces, scale, localMatrix);
-            addGeometryToBuckets(buckets, descriptor, geometry);
-        }
+            let localMatrix = parentMatrix;
+            if (Array.isArray(obj.transform?.matrix) && obj.transform.matrix.length === 16) {
+                const m = obj.transform.matrix;
+                const mat = new THREE.Matrix4().set(
+                    m[0], m[1], m[2], m[3],
+                    m[4], m[5], m[6], m[7],
+                    m[8], m[9], m[10], m[11],
+                    m[12], m[13], m[14], m[15]
+                );
+                localMatrix = parentMatrix ? parentMatrix.clone().multiply(mat) : mat;
+            }
 
-        const children = [
-            ...(Array.isArray(obj.displayValue) ? obj.displayValue : obj.displayValue ? [obj.displayValue] : []),
-            ...(Array.isArray(obj.elements) ? obj.elements : []),
-            ...(Array.isArray(obj["@elements"]) ? obj["@elements"] : [])
-        ];
-        for (const child of children) {
-            walk(child, localMatrix);
+            if (Array.isArray(obj.vertices) && Array.isArray(obj.faces)) {
+                const scale = unitScaleFactor(obj.units);
+                const matObj = resolveRef(obj.renderMaterial);
+                const descriptor = matObj ? createMaterialDescriptor(matObj) : defaultDescriptor;
+                const geometry = buildBufferGeometryFromSpeckleMesh(obj.vertices, obj.faces, scale, localMatrix);
+                addGeometryToBuckets(buckets, descriptor, geometry);
+            }
+
+            const children = [
+                ...(Array.isArray(obj.displayValue) ? obj.displayValue : obj.displayValue ? [obj.displayValue] : []),
+                ...(Array.isArray(obj.elements) ? obj.elements : []),
+                ...(Array.isArray(obj["@elements"]) ? obj["@elements"] : [])
+            ];
+            for (let i = children.length - 1; i >= 0; i--) {
+                stack.push({ rawObj: children[i], parentMatrix: localMatrix });
+            }
+
+            if ((walkedNodes & 63) === 63) {
+                await maybeYield(0.65 + 0.20 * Math.min(1, walkedNodes / approxTotalNodes));
+            }
         }
     }
 
-    const root = objectMap.get(referencedObject);
-    if (root) walk(root, null);
-
-    emitProgress(onProgress, 0.88);
+    emitProgress(onProgress, 0.85);
     return {
-        merged: mergeBucketsToSerializableGroups(buckets),
+        merged: await mergeBucketsToSerializableGroups(buckets, onProgress, 0.85, 0.94),
         instanced: []
     };
 }
@@ -748,6 +935,8 @@ function openSpeckleDb() {
                 const db = req.result;
                 if (!db.objectStoreNames.contains(IDB_STORE)) {
                     db.createObjectStore(IDB_STORE, { keyPath: "key" });
+                } else {
+                    req.transaction?.objectStore(IDB_STORE).clear();
                 }
             };
             req.onsuccess = () => resolve(req.result);
@@ -781,21 +970,62 @@ async function readFromIndexedDb(cacheKey) {
     });
 }
 
+async function loadBestLocalCopy(projectId, modelId, { onProgress } = {}) {
+    const cacheKey = `${projectId}:${modelId}`;
+    const [bundledMeta, cached] = await Promise.all([
+        readBundledSpeckleMetadata(modelId),
+        readFromIndexedDb(cacheKey)
+    ]);
+
+    const hasCache = hasCachedGeometry(cached);
+    const cacheVersion = cached?.versionId || null;
+    const bundledVersion = bundledMeta?.versionId || null;
+
+    // Priorizar el GLB empaquetado optimizado si su versión coincide o no hay una versión más nueva en IndexedDB
+    let preferBundled = Boolean(bundledMeta);
+    if (bundledMeta && hasCache && cacheVersion && bundledVersion && cacheVersion !== bundledVersion) {
+        const cacheTime = Date.parse(cached.updatedAt || "");
+        const bundledTime = Date.parse(bundledMeta.updatedAt || "");
+        const cacheIsNewer = Number.isFinite(cacheTime) && Number.isFinite(bundledTime)
+            ? cacheTime > bundledTime
+            : true;
+        preferBundled = !cacheIsNewer;
+    }
+
+    if (preferBundled) {
+        try {
+            const bundled = await loadBundledGlb(modelId);
+            emitProgress(onProgress, 1);
+            return bundled;
+        } catch {
+            // Si falla la carga del GLB empaquetado, recurrir a IndexedDB si existe
+        }
+    }
+
+    if (hasCache) {
+        const rawGroup = await buildThreeGroupFromSerializable(cached.groups, cached.name, { onProgress });
+        emitProgress(onProgress, 1);
+        return finalizeNormalizedScene(rawGroup, {
+            isZUp: true,
+            name: cached.name,
+            source: "cache",
+            versionId: cached.versionId,
+            updatedAt: cached.updatedAt
+        });
+    }
+
+    const bundled = await loadBundledGlb(modelId);
+    emitProgress(onProgress, 1);
+    return bundled;
+}
+
 /** Lee una copia local sin iniciar una petición de red. */
 export async function loadSpeckleLocalCopy(url) {
     if (typeof url !== "string" || url.trim().length === 0) {
         return null;
     }
     const { projectId, modelId } = parseSpeckleUrl(url);
-    const cached = await readFromIndexedDb(`${projectId}:${modelId}`);
-    if (hasCachedGeometry(cached)) {
-        const rawGroup = buildThreeGroupFromSerializable(cached.groups, cached.name);
-        return finalizeNormalizedScene(rawGroup, {
-            isZUp: true, name: cached.name, source: "cache",
-            versionId: cached.versionId, updatedAt: cached.updatedAt
-        });
-    }
-    return loadBundledGlb(modelId);
+    return loadBestLocalCopy(projectId, modelId);
 }
 
 async function writeToIndexedDb(record) {
@@ -821,7 +1051,143 @@ async function writeToIndexedDb(record) {
     });
 }
 
-function finalizeNormalizedScene(rawGroup, { isZUp, name, source, versionId, updatedAt }) {
+function materialKeyFromThreeMaterial(mat) {
+    if (!mat) return "null";
+    const color = mat.color ? mat.color.getHexString() : "none";
+    const emissive = mat.emissive ? mat.emissive.getHexString() : "none";
+    const opacity = typeof mat.opacity === "number" ? mat.opacity.toFixed(3) : "1.000";
+    const metalness = typeof mat.metalness === "number" ? mat.metalness.toFixed(2) : "na";
+    const roughness = typeof mat.roughness === "number" ? mat.roughness.toFixed(2) : "na";
+    const shininess = typeof mat.shininess === "number" ? mat.shininess.toFixed(1) : "na";
+    const alphaTest = typeof mat.alphaTest === "number" ? mat.alphaTest.toFixed(3) : "0";
+    const maps = [
+        mat.map?.uuid || "",
+        mat.normalMap?.uuid || "",
+        mat.roughnessMap?.uuid || "",
+        mat.metalnessMap?.uuid || "",
+        mat.emissiveMap?.uuid || "",
+        mat.aoMap?.uuid || "",
+        mat.alphaMap?.uuid || ""
+    ].join(",");
+    return [
+        mat.type,
+        color,
+        opacity,
+        mat.transparent ? 1 : 0,
+        mat.depthWrite ? 1 : 0,
+        metalness,
+        roughness,
+        shininess,
+        emissive,
+        mat.side ?? THREE.FrontSide,
+        alphaTest,
+        maps
+    ].join("|");
+}
+
+function convertStandardToLightweightMaterial(mat) {
+    const transparent = Boolean(mat.transparent);
+    const baseOpts = {
+        name: mat.name || "",
+        color: mat.color ? mat.color.clone() : new THREE.Color(0xd9dce0),
+        opacity: typeof mat.opacity === "number" ? mat.opacity : 1,
+        transparent,
+        depthWrite: mat.depthWrite !== undefined ? mat.depthWrite : !transparent,
+        emissive: mat.emissive ? mat.emissive.clone() : new THREE.Color(0x000000),
+        side: mat.side ?? THREE.DoubleSide,
+        alphaTest: typeof mat.alphaTest === "number" ? mat.alphaTest : 0
+    };
+
+    if ((mat.metalness ?? 0) >= 0.35) {
+        const roughness = typeof mat.roughness === "number" ? Math.min(1, Math.max(0, mat.roughness)) : 0.5;
+        return new THREE.MeshPhongMaterial({
+            ...baseOpts,
+            shininess: Math.max(8, Math.round((1 - roughness) * 120))
+        });
+    }
+
+    return new THREE.MeshLambertMaterial(baseOpts);
+}
+
+function optimizeSpeckleScene(root, { optimizeMaterials = true } = {}) {
+    if (!root) return;
+    root.updateMatrixWorld(true);
+
+    const materialCache = new Map();
+    const convertedMaterials = new Map();
+    const deduplicateMaterial = (mat) => {
+        if (!mat) return mat;
+        if (convertedMaterials.has(mat)) {
+            return convertedMaterials.get(mat);
+        }
+
+        let targetMat = mat;
+        let replacedStandard = false;
+        if (
+            optimizeMaterials &&
+            mat.isMeshStandardMaterial &&
+            !mat.map &&
+            !mat.normalMap &&
+            !mat.roughnessMap &&
+            !mat.metalnessMap &&
+            !mat.emissiveMap &&
+            !mat.aoMap &&
+            !mat.alphaMap
+        ) {
+            targetMat = convertStandardToLightweightMaterial(mat);
+            replacedStandard = true;
+        }
+
+        const key = materialKeyFromThreeMaterial(targetMat);
+        const existing = materialCache.get(key);
+        if (existing) {
+            if (existing !== targetMat && typeof targetMat.dispose === "function") {
+                targetMat.dispose();
+            }
+            if (replacedStandard) {
+                if (typeof mat.dispose === "function") mat.dispose();
+                convertedMaterials.set(mat, existing);
+            }
+            return existing;
+        }
+        materialCache.set(key, targetMat);
+        if (replacedStandard) {
+            if (typeof mat.dispose === "function") mat.dispose();
+            convertedMaterials.set(mat, targetMat);
+        }
+        return targetMat;
+    };
+
+    root.traverse((child) => {
+        child.castShadow = false;
+        child.receiveShadow = false;
+        child.frustumCulled = true;
+
+        if (child.isMesh) {
+            if (child.geometry) {
+                if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+                if (!child.geometry.boundingSphere) child.geometry.computeBoundingSphere();
+            }
+            if (child.isInstancedMesh) {
+                child.instanceMatrix.needsUpdate = true;
+                child.computeBoundingBox();
+                child.computeBoundingSphere();
+            }
+            if (Array.isArray(child.material)) {
+                child.material = child.material.map(deduplicateMaterial);
+            } else if (child.material) {
+                child.material = deduplicateMaterial(child.material);
+            }
+        }
+
+        if (child !== root) {
+            child.updateMatrix();
+            child.matrixAutoUpdate = false;
+        }
+    });
+}
+
+function finalizeNormalizedScene(rawGroup, { isZUp, name, source, versionId, updatedAt, optimizeMaterials = true }) {
     if (isZUp) {
         // Revit/Speckle usa Z-up; rotar -90° en X para alinear a Y-up de Three.js
         rawGroup.rotation.x = -Math.PI / 2;
@@ -837,6 +1203,8 @@ function finalizeNormalizedScene(rawGroup, { isZUp, name, source, versionId, upd
         rotationOffset: { x: 0, y: 0, z: 0 },
         centerOnGround: true
     });
+
+    optimizeSpeckleScene(normalized.model, { optimizeMaterials });
 
     normalized.model.userData.modelName = name;
     normalized.model.userData.speckleSource = source;
@@ -869,10 +1237,17 @@ async function readBundledSpeckleMetadata(modelId) {
 
 async function loadBundledGlb(modelId) {
     const glbUrl = resolvePublicAssetUrl(`models/speckle/${modelId}.glb`);
-    const meta = await readBundledSpeckleMetadata(modelId);
+    const [meta, res] = await Promise.all([
+        readBundledSpeckleMetadata(modelId),
+        fetch(glbUrl)
+    ]);
+    if (!res.ok) {
+        throw new Error(`[speckle-loader] Error HTTP ${res.status} al cargar GLB local "${glbUrl}".`);
+    }
+    const buf = await res.arrayBuffer();
 
     const gltf = await new Promise((resolve, reject) => {
-        sharedGltfLoader.load(glbUrl, resolve, undefined, reject);
+        sharedGltfLoader.parse(buf, "", resolve, reject);
     });
 
     const scene = gltf?.scene || gltf?.scenes?.[0];
@@ -906,22 +1281,15 @@ function hasCachedGeometry(cached) {
  * @param {{ onProgress?: Function, preferCache?: boolean, signal?: AbortSignal }} [options]
  * @returns {Promise<{ object3d: THREE.Group, source: "live" | "cache" | "bundled", versionId: string, updatedAt: string, name: string }>}
  */
-export async function loadSpeckleModel(url, { onProgress, preferCache = false, signal, latestVersion = null } = {}) {
+export async function loadSpeckleModel(url, { onProgress, preferCache = false, signal, latestVersion = null, optimizeMaterials = true } = {}) {
     const { server, projectId, modelId, token } = parseSpeckleUrl(url);
     const cacheKey = `${projectId}:${modelId}`;
 
     if (preferCache) {
-        const cached = await readFromIndexedDb(cacheKey);
-        if (hasCachedGeometry(cached)) {
-            emitProgress(onProgress, 1);
-            const rawGroup = buildThreeGroupFromSerializable(cached.groups, cached.name);
-            return finalizeNormalizedScene(rawGroup, {
-                isZUp: true,
-                name: cached.name,
-                source: "cache",
-                versionId: cached.versionId,
-                updatedAt: cached.updatedAt
-            });
+        try {
+            return await loadBestLocalCopy(projectId, modelId, { onProgress });
+        } catch {
+            // Si no hay copia local utilizable, continuar con la carga en vivo
         }
     }
 
@@ -950,17 +1318,17 @@ export async function loadSpeckleModel(url, { onProgress, preferCache = false, s
             throw new Error("[speckle-loader] No se encontraron mallas 3D en el modelo.");
         }
 
-        // Persistir copia offline en IndexedDB sin bloquear si hay límite de cuota
-            await writeToIndexedDb({
+        // Persistir copia offline en IndexedDB en segundo plano sin bloquear la aparición del modelo
+        void writeToIndexedDb({
             key: cacheKey,
             versionId: latest.versionId,
             updatedAt: latest.updatedAt,
             name: latest.modelName,
             savedAt: Date.now(),
             groups
-        });
+        }).catch(() => {});
 
-        const rawGroup = buildThreeGroupFromSerializable(groups, latest.modelName);
+        const rawGroup = await buildThreeGroupFromSerializable(groups, latest.modelName, { onProgress });
         emitProgress(onProgress, 1);
 
         return finalizeNormalizedScene(rawGroup, {
@@ -968,33 +1336,22 @@ export async function loadSpeckleModel(url, { onProgress, preferCache = false, s
             name: latest.modelName,
             source: "live",
             versionId: latest.versionId,
-            updatedAt: latest.updatedAt
+            updatedAt: latest.updatedAt,
+            optimizeMaterials
         });
     } catch (liveError) {
         if (signal?.aborted || liveError?.name === "AbortError") {
             throw liveError;
         }
 
-        const cached = await readFromIndexedDb(cacheKey);
-        if (hasCachedGeometry(cached)) {
-            emitProgress(onProgress, 1);
-            const rawGroup = buildThreeGroupFromSerializable(cached.groups, cached.name);
-            return finalizeNormalizedScene(rawGroup, {
-                isZUp: true,
-                name: cached.name,
-                source: "cache",
-                versionId: cached.versionId,
-                updatedAt: cached.updatedAt
-            });
-        }
-
         try {
-        const bundled = await loadBundledGlb(modelId);
-            emitProgress(onProgress, 1);
-            return bundled;
-        } catch (bundledError) {
+            return await loadBestLocalCopy(projectId, modelId, { onProgress });
+        } catch (localError) {
+            if (isSpeckleAuthError(liveError)) {
+                throw liveError;
+            }
             throw new Error(
-                `[speckle-loader] Falló carga en vivo (${liveError.message}), sin caché IndexedDB y sin respaldo local (${bundledError.message}).`
+                `[speckle-loader] Falló carga en vivo (${liveError.message}), sin caché IndexedDB y sin respaldo local (${localError.message}).`
             );
         }
     }

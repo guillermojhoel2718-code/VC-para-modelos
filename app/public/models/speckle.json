@@ -2,13 +2,13 @@
   {
     "key": "complejo",
     "nombre": "Complejo",
-    "url": "https://app.speckle.systems/projects/f7b1da41ac/models/b94f356e70?embedToken=219d1c9429a5ba699e41ef01ad9e95f4a665dc03b3",
+    "url": "https://app.speckle.systems/projects/36245d37b1/models/369e4cd059?embedToken=a666b7b39098366fa0962d4f8b093144ae13562a88",
     "orden": 1
   },
   {
-    "key": "speckle-modelo-2",
-    "nombre": "Modelo 2",
-    "url": "",
+    "key": "educacion",
+    "nombre": "Edificio Educación",
+    "url": "https://app.speckle.systems/projects/7f8f4ae3e2/models/aff8a2f91c?embedToken=2ad48e97b32b9b65130b8afbce2dcd6cd33e214636",
     "orden": 2
   }
 ]
