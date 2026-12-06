@@ -310,6 +310,8 @@ main {
   flex: 0 0 auto;
 }
 
+.speckle-control { position: relative; flex: 0 0 auto; }
+
 .sensitivity-toggle {
   min-height: 42px;
   display: inline-flex;
@@ -335,6 +337,46 @@ main {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+.speckle-panel-toggle {
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0 0.75rem;
+  color: var(--text-main);
+  background: rgba(15, 44, 61, 0.9);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+}
+.speckle-panel-toggle:hover,
+.speckle-panel-toggle:focus-visible,
+.speckle-panel-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.speckle-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--info-blue);
+}
+.speckle-panel-toggle[data-state="loading"] .speckle-status-dot {
+  background: var(--accent);
+  animation: speckle-status-pulse 1.4s ease-in-out infinite;
+}
+.speckle-panel-toggle[data-state="error"] .speckle-status-dot,
+.speckle-panel-toggle[data-state="unavailable"] .speckle-status-dot,
+.speckle-panel-toggle[data-state="unconfigured"] .speckle-status-dot { background: var(--accent); }
+@keyframes speckle-status-pulse { 50% { opacity: 0.45; transform: scale(0.8); } }
 
 .sensitivity-panel {
   position: absolute;
@@ -676,17 +718,28 @@ main {
 .speckle-load-row { display: flex; gap: 10px; }
 .speckle-model-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .speckle-status-card {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: 0;
+  z-index: 8;
   display: grid;
   justify-items: start;
   gap: 0.42rem;
-  width: min(560px, calc(100vw - 88px));
+  width: min(520px, calc(100vw - 2rem));
   padding: 0.55rem 0.75rem;
   background: rgba(10, 31, 43, 0.88);
   border: 1px solid var(--line);
   border-radius: 10px;
   backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.985);
+  transition: opacity 0.28s ease, transform 0.28s ease, visibility 0.28s ease;
 }
+.speckle-status-card.is-open { opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0) scale(1); }
+.speckle-status-card.is-align-right { left: auto; right: 0; }
 .speckle-link-bar {
   display: flex;
   align-items: center;
@@ -742,7 +795,11 @@ main {
 .speckle-status-card progress { width: min(100%, 240px); height: 8px; accent-color: #e5871b; }
 @media (max-width: 640px) {
   .speckle-load-row { flex-direction: column; }
-  .speckle-status-card { width: calc(100vw - 74px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speckle-status-card { transition: none; }
+  .speckle-status-dot { animation: none !important; }
 }
 
 .upload-workspace {

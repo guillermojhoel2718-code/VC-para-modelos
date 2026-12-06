@@ -173,6 +173,9 @@ export function initUI({
   const sensitivityControl = document.querySelector(".sensitivity-control");
   const sensitivityToggle = document.getElementById("sensitivity-toggle");
   const sensitivityPanel = document.getElementById("sensitivity-panel");
+  const speckleControl = document.querySelector(".speckle-control");
+  const specklePanel = document.getElementById("speckle-panel");
+  const specklePanelToggle = document.getElementById("speckle-panel-toggle");
   const sensitivityReset = document.getElementById("sensitivity-reset");
   const sensitivityInputs = {
     zoom: document.getElementById("sensitivity-zoom"),
@@ -197,6 +200,66 @@ export function initUI({
   const speckleManualButton = document.getElementById("speckle-manual");
   let currentSpeckleUrl = "";
   let currentSpeckleVersion = null;
+  let isSpecklePanelOpen = false;
+  let specklePanelTimer = null;
+  let specklePointerInside = false;
+  let speckleFocusInside = false;
+
+  function cancelSpecklePanelTimer() {
+    if (specklePanelTimer !== null) window.clearTimeout(specklePanelTimer);
+    specklePanelTimer = null;
+  }
+
+  function alignSpecklePanel() {
+    if (!specklePanel || !speckleControl) return;
+    specklePanel.style.left = "";
+    specklePanel.classList.remove("is-align-right");
+    const rect = specklePanel.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      const shift = Math.max(-(rect.left - 8), (window.innerWidth - 8) - rect.right);
+      specklePanel.style.left = `${Math.round(shift)}px`;
+    }
+  }
+
+  function setSpecklePanelOpen(open) {
+    if (!specklePanel || !specklePanelToggle) return;
+    isSpecklePanelOpen = Boolean(open);
+    if (isSpecklePanelOpen && sensitivityPanel && !sensitivityPanel.hidden) {
+      setSensitivityPanelOpen(false);
+    }
+    if (!isSpecklePanelOpen) speckleFocusInside = false;
+    cancelSpecklePanelTimer();
+    specklePanel.classList.toggle("is-open", isSpecklePanelOpen);
+    specklePanelToggle.setAttribute("aria-expanded", String(isSpecklePanelOpen));
+    specklePanel.setAttribute("aria-hidden", String(!isSpecklePanelOpen));
+    specklePanel.inert = !isSpecklePanelOpen;
+    if (isSpecklePanelOpen) {
+      alignSpecklePanel();
+      requestAnimationFrame(alignSpecklePanel);
+    }
+  }
+
+  function scheduleSpecklePanelFade(delay = 3000) {
+    cancelSpecklePanelTimer();
+    if (!isSpecklePanelOpen || specklePointerInside || speckleFocusInside) return;
+    if (speckleUrlError && !speckleUrlError.hidden) return;
+    if (["loading", "error", "unavailable", "unconfigured"].includes(specklePanelToggle?.dataset.state)) return;
+    specklePanelTimer = window.setTimeout(() => setSpecklePanelOpen(false), delay);
+  }
+
+  specklePanelToggle?.addEventListener("click", () => {
+    setSpecklePanelOpen(!isSpecklePanelOpen);
+  });
+  speckleControl?.addEventListener("pointerenter", () => { specklePointerInside = true; cancelSpecklePanelTimer(); });
+  speckleControl?.addEventListener("pointerleave", () => { specklePointerInside = false; scheduleSpecklePanelFade(); });
+  specklePanel?.addEventListener("focusin", () => { speckleFocusInside = true; cancelSpecklePanelTimer(); });
+  specklePanel?.addEventListener("focusout", (event) => {
+    if (!specklePanel.contains(event.relatedTarget)) {
+      speckleFocusInside = false;
+      scheduleSpecklePanelFade();
+    }
+  });
+  window.addEventListener("resize", () => { if (isSpecklePanelOpen) alignSpecklePanel(); });
   const uploadTitle = document.getElementById("upload-title");
   const uploadDropzone = document.getElementById("upload-dropzone");
   const chooseModelBtn = document.getElementById("choose-model-btn");
@@ -273,6 +336,8 @@ export function initUI({
     }
   });
   function showSpeckleUrlError(message) {
+    cancelSpecklePanelTimer();
+    setSpecklePanelOpen(true);
     if (!speckleUrlError) return;
     speckleUrlError.textContent = message;
     speckleUrlError.hidden = false;
@@ -316,6 +381,7 @@ export function initUI({
     speckleUrlInput.value = validation.url;
     currentSpeckleUrl = validation.url;
     updateResetButtonState(entry);
+    if (specklePanel?.contains(document.activeElement)) document.activeElement.blur();
     if (speckleUpdateButton) speckleUpdateButton.disabled = false;
     onLoadSpeckle(validation.url, { staleWhileRevalidate: true, tabKey: entry.key, forceReload: true });
   }
@@ -329,6 +395,7 @@ export function initUI({
     if (speckleUrlInput) speckleUrlInput.value = defaultUrl;
     currentSpeckleUrl = defaultUrl;
     updateResetButtonState(entry);
+    if (specklePanel?.contains(document.activeElement)) document.activeElement.blur();
     if (defaultUrl) {
       if (speckleUpdateButton) speckleUpdateButton.disabled = false;
       onLoadSpeckle(defaultUrl, { staleWhileRevalidate: true, tabKey: entry.key });
@@ -353,6 +420,7 @@ export function initUI({
     if (entry) updateResetButtonState(entry);
   });
   speckleUpdateButton?.addEventListener("click", () => {
+    if (specklePanel?.contains(document.activeElement)) document.activeElement.blur();
     const entry = speckleEntryByTab.get(currentSection);
     if (currentSpeckleUrl) onLoadSpeckle(currentSpeckleUrl, { checkUpdate: true, tabKey: entry?.key });
   });
@@ -361,9 +429,10 @@ export function initUI({
   function setSpeckleStatus({ source, versionId, updatedAt, state = "idle", message = "", progress } = {}) {
     const sourceLabels = { live: "En vivo", cache: "Copia local (sin conexión)", bundled: "Copia empaquetada" };
     currentSpeckleVersion = versionId || currentSpeckleVersion;
+    const date = updatedAt ? new Date(updatedAt).toLocaleString("es-MX") : "";
+    const statusLabel = message || [sourceLabels[source], versionId && `Versión ${versionId}`, date && `Actualizada: ${date}`].filter(Boolean).join(" · ") || "Sin modelo Speckle cargado.";
     if (speckleStatusText) {
-      const date = updatedAt ? new Date(updatedAt).toLocaleString("es-MX") : "";
-      speckleStatusText.textContent = message || [sourceLabels[source], versionId && `Versión ${versionId}`, date && `Actualizada: ${date}`].filter(Boolean).join(" · ") || "Sin modelo Speckle cargado.";
+      speckleStatusText.textContent = statusLabel;
       speckleStatusText.dataset.state = state;
     }
     if (speckleProgress) {
@@ -372,7 +441,13 @@ export function initUI({
       else if (state === "loading") speckleProgress.removeAttribute("value");
     }
     if (speckleUpdateButton) speckleUpdateButton.disabled = !currentSpeckleUrl || state === "loading";
-    if (speckleManualButton) speckleManualButton.hidden = !["error", "unavailable"].includes(state);
+    if (speckleManualButton) speckleManualButton.hidden = !["error", "unavailable", "unconfigured"].includes(state);
+    if (specklePanelToggle) {
+      specklePanelToggle.dataset.state = state;
+      specklePanelToggle.title = `Link Speckle · ${statusLabel}`;
+    }
+    if (["error", "unavailable", "unconfigured"].includes(state)) setSpecklePanelOpen(true);
+    else if (isSpecklePanelOpen) scheduleSpecklePanelFade(state === "loading" ? 3000 : 2200);
   }
 
   // Generar arte ASCII del logo para la pantalla de carga una sola vez
@@ -396,6 +471,7 @@ export function initUI({
   }
 
   function activateTab(targetTab) {
+    if (targetTab === "subir" || targetTab === "documentacion") setSpecklePanelOpen(false);
     showSection(targetTab);
     const entry = speckleEntryByTab.get(targetTab);
     if (entry) {
@@ -446,6 +522,13 @@ export function initUI({
   });
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isSpecklePanelOpen) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setSpecklePanelOpen(false);
+      specklePanelToggle?.focus();
+      return;
+    }
     if (document.activeElement === idleSecondsInput || document.activeElement?.matches?.("input, textarea, select, [contenteditable=true]")) return;
     if (e.key === "Escape") {
       if (imageViewer?.open) {
@@ -1204,6 +1287,7 @@ export function initUI({
 
     syncFilterButtons();
     currentSection = normalizedSection;
+    if (currentSection === "subir" || currentSection === "documentacion") setSpecklePanelOpen(false);
     syncTabsAria(currentSection);
 
     const isCarouselView = currentSection === "documentacion";
@@ -1596,6 +1680,7 @@ export function initUI({
 
   function setSensitivityPanelOpen(open) {
     if (!sensitivityPanel || !sensitivityToggle) return;
+    if (open && isSpecklePanelOpen) setSpecklePanelOpen(false);
     sensitivityPanel.hidden = !open;
     sensitivityToggle.setAttribute("aria-expanded", String(open));
   }
@@ -1614,11 +1699,22 @@ export function initUI({
   });
   document.addEventListener("pointerdown", (event) => {
     if (!sensitivityControl?.contains(event.target)) setSensitivityPanelOpen(false);
+    if (!speckleControl?.contains(event.target)) setSpecklePanelOpen(false);
   });
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && isSpecklePanelOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      setSpecklePanelOpen(false);
+      specklePanelToggle?.focus();
+      return;
+    }
     if (event.key === "Escape" && sensitivityPanel && !sensitivityPanel.hidden) {
       setSensitivityPanelOpen(false);
       sensitivityToggle?.focus();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
     }
   });
 

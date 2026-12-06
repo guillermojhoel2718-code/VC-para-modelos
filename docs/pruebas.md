@@ -507,3 +507,14 @@
 | Pruebas unitarias (10 suites) | `camera-devices` (6/6), `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `sensitivity`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código `0` en las 10 suites |
 | Compilación, offline y portable | `npm run build` + `node tools/check-offline.mjs` + `npm run build:portable` | OK | Vite v8.4.0 (`77` módulos en `615 ms`); `0` referencias CDN en `dist/`; `portable/` regenerado |
 | Navegador Portable (`portable/serve.mjs`, `:5188`) | `preview_open` (`http://127.0.0.1:5188/?debug=1`) + `preview_snapshot` + `preview_evaluate` (`Promise.race` <= 4.5 s) | PARCIAL | `Complejo` (`369e4cd059.glb`, `ActiveModelContainer.children.length = 1`) cargado con `0` errores en consola, `setIdleSeconds(0)` ejecutado y `frameDelta500ms === 0` (`f1: 0, f2: 0`, `dpr: 1`); sin embargo, el panel de Deska reportó `document.hidden === true` (`visibilityState: "hidden"`, `rafCount: 0`), por lo que Chromium pausó `requestAnimationFrame` y `#debug-fps` permaneció en `"FPS: --"` sin poder observar en vivo la transición `IDLE` ↔ `camera.position.x += 0.2`; servidor detenido |
+
+---
+
+## 2026-12-05 — Panel colapsable/desvanecible de Speckle en `#viewport-hud` (T-78/T-79, CX-02/AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Pruebas unitarias (10 suites) | `node tests/*.test.mjs` (`camera-devices`, `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `sensitivity`, `smoke-assets`, `speckle-loader`, `zoom-depth`) | OK | `10/10` suites pasaron; `smoke-assets.test.mjs` valida `#speckle-panel-toggle` y `#speckle-panel` en `app/index.html` |
+| Compilación y verificación offline | `npm run build` + `node tools/check-offline.mjs` | OK | Vite compiló `77 modules`; `0` referencias CDN no permitidas |
+| Paquete portable | `npm run build:portable` | OK | Paquete `portable/` actualizado el `2026-12-05 23:33:38` con ambos GLB (`369e4cd059.glb` y `aff8a2f91c.glb`) |
+| Navegador Portable (`portable/serve.mjs`, `:5189`) | `http://127.0.0.1:5189/` (`800×496`) | OK | Inicio colapsado (`opacity: 0`, `inert: true`); apertura con `#speckle-panel-toggle` dentro del viewport (`styleLeft: -205px`); exclusión mutua con `#sensitivity-toggle`; cierre con `Escape` sin cambiar pestaña; auto-desvanecimiento tras `pointerleave` (`3250 ms`); cambio `Complejo` ↔ `Edificio Educación` con `0` errores de consola |

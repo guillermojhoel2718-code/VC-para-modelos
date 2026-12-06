@@ -133,6 +133,11 @@ assert.ok(indexHtml.includes('data-tab="speckle-1"') && indexHtml.includes('data
 assert.ok(indexHtml.includes('data-tab="subir"'), "Falta pestaña 'Subir modelo'");
 assert.ok(indexHtml.includes('data-tab="documentacion"'), "Falta pestaña 'Planos y documentos'");
 assert.ok(indexHtml.includes('id="speckle-manual"') && indexHtml.includes('id="speckle-update"'), "Faltan acciones Speckle");
+assert.ok(indexHtml.includes('id="speckle-panel-toggle"') && indexHtml.includes('id="speckle-panel"'), "Falta el toggle compacto o panel colapsable de Speckle");
+for (const speckleControlId of ["speckle-url-input", "speckle-load-url", "speckle-reset-url", "speckle-url-error", "speckle-status", "speckle-progress", "speckle-update", "speckle-manual"]) {
+    assert.ok(indexHtml.includes(`id="${speckleControlId}"`), `Falta control Speckle: #${speckleControlId}`);
+}
+assert.ok(indexHtml.includes('class="speckle-url-help"'), "Falta la ayuda del link Speckle");
 assert.ok(indexHtml.includes('id="speckle-url-input"') && indexHtml.includes('id="speckle-load-url"') && indexHtml.includes('id="speckle-reset-url"') && indexHtml.includes('id="speckle-url-error"'), "Faltan controles de edición de vínculo Speckle");
 assert.ok(!indexHtml.includes('id="main-menu-btn"'), "El menú desplegable anterior debe ser sustituido por pestañas");
 assert.ok(indexHtml.includes('id="model-file-input"'), "Falta input para subir archivo local (#model-file-input)");

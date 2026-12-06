@@ -100,27 +100,33 @@
             </div>
           </div>
         </div>
-        <div class="speckle-status-card" aria-live="polite">
-          <div class="speckle-link-bar">
-            <input
-              id="speckle-url-input"
-              class="speckle-url-input"
-              type="url"
-              placeholder="https://app.speckle.systems/projects/.../models/..."
-              aria-label="Link del modelo de Speckle"
-              spellcheck="false"
-              autocomplete="off"
-            >
-            <button id="speckle-load-url" class="button button-primary button-sm" type="button">Cargar link</button>
-            <button id="speckle-reset-url" class="button button-light button-sm" type="button" title="Restablecer al link de speckle.json">Restablecer</button>
-          </div>
-          <p id="speckle-url-error" class="speckle-url-error" role="alert" hidden></p>
-          <p class="speckle-url-help">Para incluirlo en el paquete portable sin conexión: copie el link en <code>speckle.json</code> y ejecute <code>npm run sync-speckle</code>.</p>
-          <div class="speckle-status-row">
-            <p id="speckle-status">Cargando modelo Speckle…</p>
-            <progress id="speckle-progress" max="1" value="0" hidden></progress>
-            <button id="speckle-update" class="button button-light button-sm" type="button" disabled>Buscar actualización</button>
-            <button id="speckle-manual" class="button button-primary button-sm" type="button" hidden>Cargar FBX manual</button>
+        <div class="speckle-control">
+          <button id="speckle-panel-toggle" class="speckle-panel-toggle" type="button" aria-expanded="false" aria-controls="speckle-panel" data-state="idle" title="Mostrar u ocultar el link de Speckle">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+            <span>Link Speckle</span><span class="speckle-status-dot" aria-hidden="true"></span>
+          </button>
+          <div id="speckle-panel" class="speckle-status-card" aria-live="polite" aria-hidden="true" inert>
+            <div class="speckle-link-bar">
+              <input
+                id="speckle-url-input"
+                class="speckle-url-input"
+                type="url"
+                placeholder="https://app.speckle.systems/projects/.../models/..."
+                aria-label="Link del modelo de Speckle"
+                spellcheck="false"
+                autocomplete="off"
+              >
+              <button id="speckle-load-url" class="button button-primary button-sm" type="button">Cargar link</button>
+              <button id="speckle-reset-url" class="button button-light button-sm" type="button" title="Restablecer al link de speckle.json">Restablecer</button>
+            </div>
+            <p id="speckle-url-error" class="speckle-url-error" role="alert" hidden></p>
+            <p class="speckle-url-help">Para incluirlo en el paquete portable sin conexión: copie el link en <code>speckle.json</code> y ejecute <code>npm run sync-speckle</code>.</p>
+            <div class="speckle-status-row">
+              <p id="speckle-status">Cargando modelo Speckle…</p>
+              <progress id="speckle-progress" max="1" value="0" hidden></progress>
+              <button id="speckle-update" class="button button-light button-sm" type="button" disabled>Buscar actualización</button>
+              <button id="speckle-manual" class="button button-primary button-sm" type="button" hidden>Cargar FBX manual</button>
+            </div>
           </div>
         </div>
         <span id="active-session-pill" class="active-session-pill" hidden></span>
