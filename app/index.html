@@ -17,7 +17,7 @@
     <nav class="toolbar" aria-label="Navegación principal">
       <div id="main-tablist" class="nav-tabs" role="tablist" aria-label="Secciones principales">
         <button id="tab-speckle-1" class="nav-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="scene" tabindex="0" data-tab="speckle-1"><span class="nav-tab-label">Complejo</span></button>
-        <button id="tab-speckle-2" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="scene" tabindex="-1" data-tab="speckle-2"><span class="nav-tab-label">Modelo 2</span></button>
+        <button id="tab-speckle-2" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="scene" tabindex="-1" data-tab="speckle-2"><span class="nav-tab-label">Edificio Educación</span></button>
         <button id="tab-subir" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="upload-section" tabindex="-1" data-tab="subir"><span class="nav-tab-label">Subir modelo</span><span id="session-upload-count" class="tab-count-badge" hidden>0</span></button>
         <button
           id="tab-documentacion"
@@ -66,6 +66,39 @@
             aria-label="Segundos sin manos para centrar y girar"
           >
           <span class="idle-seconds-unit" aria-hidden="true">s</span>
+        </div>
+        <div class="sensitivity-control">
+          <button id="sensitivity-toggle" class="sensitivity-toggle" type="button" aria-expanded="false" aria-controls="sensitivity-panel">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+              <line x1="2" y1="14" x2="6" y2="14"></line><line x1="10" y1="8" x2="14" y2="8"></line><line x1="18" y1="16" x2="22" y2="16"></line>
+            </svg>
+            <span>Sensibilidad</span>
+          </button>
+          <div id="sensitivity-panel" class="sensitivity-panel" hidden>
+            <div class="sensitivity-panel-header">
+              <h2>Sensibilidad</h2>
+              <button id="sensitivity-reset" class="sensitivity-reset" type="button">Restablecer</button>
+            </div>
+            <p class="sensitivity-note">Aplica a gestos de mano y mouse</p>
+            <div class="sensitivity-row">
+              <label for="sensitivity-zoom">Zoom</label>
+              <input id="sensitivity-zoom" type="range" min="0.2" max="3" step="0.1" value="1" aria-label="Sensibilidad de zoom">
+              <output id="sensitivity-zoom-value" for="sensitivity-zoom">1.0×</output>
+            </div>
+            <div class="sensitivity-row">
+              <label for="sensitivity-pan">Movimiento</label>
+              <input id="sensitivity-pan" type="range" min="0.2" max="3" step="0.1" value="1" aria-label="Sensibilidad de movimiento">
+              <output id="sensitivity-pan-value" for="sensitivity-pan">1.0×</output>
+            </div>
+            <div class="sensitivity-row">
+              <label for="sensitivity-rotation">Rotación</label>
+              <input id="sensitivity-rotation" type="range" min="0.2" max="3" step="0.1" value="1" aria-label="Sensibilidad de rotación">
+              <output id="sensitivity-rotation-value" for="sensitivity-rotation">1.0×</output>
+            </div>
+          </div>
         </div>
         <div class="speckle-status-card" aria-live="polite">
           <div class="speckle-link-bar">
@@ -254,6 +287,18 @@
     <div class="webcam-container">
       <video id="webcam" autoplay playsinline muted aria-label="Vista de la cámara"></video>
       <canvas id="hand-overlay" aria-hidden="true"></canvas>
+    </div>
+
+    <div class="camera-device-row">
+      <label class="sr-only" for="camera-device-select">Cámara a utilizar</label>
+      <select id="camera-device-select" class="camera-device-select" aria-label="Seleccionar cámara" title="Seleccionar cámara de video">
+        <option value="">Cámara: Automática</option>
+      </select>
+      <button id="refresh-cameras" class="camera-refresh-btn" type="button" title="Detectar cámaras conectadas" aria-label="Detectar cámaras conectadas">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M13.2 5.2A5.6 5.6 0 0 0 3.1 4L1.8 5.3M1.8 5.3V2.6M1.8 5.3h2.7M2.8 10.8A5.6 5.6 0 0 0 12.9 12l1.3-1.3m0 0v2.7m0-2.7h-2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
     </div>
 
     <!-- Botón de cámara flotante junto a la webcam -->

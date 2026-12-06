@@ -29,6 +29,34 @@ export const ZOOM_MIN_RADIUS_FACTOR = 0.002;
 export const ZOOM_MIN_ABSOLUTE = 0.05;
 export const ZOOM_MAX_RADIUS_FACTOR = 4.0;
 export const PAN_BOUNDS_SCALE = 1.5;
+export const CAMERA_DEVICE_STORAGE_KEY = "sanluis.cameraDeviceId";
+const VIRTUAL_CAMERA_PATTERNS = [
+    /phone\s*link/i, /enlace\s*m[oó]vil/i, /windows\s+virtual/i, /virtual\s+camera/i,
+    /obs\s+virtual/i, /droidcam/i, /iriun/i, /camo/i, /epoccam/i, /ivcam/i,
+    /snap\s+camera/i, /continuity/i
+];
+
+export function isLikelyVirtualCamera(label = "") {
+    return VIRTUAL_CAMERA_PATTERNS.some((pattern) => pattern.test(String(label || "")));
+}
+
+export function sortVideoDevicesForAuto(devices = []) {
+    return [...devices].sort((a, b) => Number(isLikelyVirtualCamera(a?.label)) - Number(isLikelyVirtualCamera(b?.label)));
+}
+
+export async function listVideoDevices(mediaDevices = globalThis.navigator?.mediaDevices) {
+    if (!mediaDevices?.enumerateDevices) return [];
+    const found = (await mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput");
+    return found.map((device, index) => {
+        const label = String(device.label || "").trim();
+        return {
+            deviceId: String(device.deviceId || ""),
+            label: label || `Cámara ${index + 1}`,
+            isVirtual: isLikelyVirtualCamera(label),
+            hasLabel: Boolean(label)
+        };
+    });
+}
 const MIN_POLAR_ANGLE = 0.08;
 const MAX_POLAR_ANGLE = Math.PI * 0.48;
 
@@ -137,7 +165,8 @@ export function computeZoomAnchor({
     camera,
     target,
     object = null,
-    raycaster = new THREE.Raycaster()
+    raycaster = new THREE.Raycaster(),
+    meshCandidates = null
 }) {
     const safeTarget = target ? target.clone() : new THREE.Vector3();
     if (!camera) {
@@ -155,7 +184,30 @@ export function computeZoomAnchor({
         return { point: safeTarget, source: "target" };
     }
 
-    if (object) {
+    if (object && Array.isArray(meshCandidates)) {
+        try {
+            const intersections = [];
+            for (const candidate of meshCandidates) {
+                if (candidate.box && raycaster.ray.intersectBox(candidate.box, new THREE.Vector3())) {
+                    intersections.push(candidate);
+                }
+            }
+            intersections.sort((a, b) => {
+                const da = raycaster.ray.origin.distanceToSquared(a.box.getCenter(new THREE.Vector3()));
+                const db = raycaster.ray.origin.distanceToSquared(b.box.getCenter(new THREE.Vector3()));
+                return da - db;
+            });
+            for (const candidate of intersections.slice(0, 6)) {
+                const hit = raycaster.intersectObject(candidate.mesh, false)[0];
+                const pt = hit?.point;
+                if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.z) && hit.distance > 0) {
+                    return { point: pt.clone(), source: "model" };
+                }
+            }
+        } catch {
+            // Si alguna malla falla en raycast, recurrir al plano perpendicular a la vista
+        }
+    } else if (object) {
         try {
             object.updateMatrixWorld(true);
             const hits = raycaster.intersectObject(object, true);
@@ -355,18 +407,33 @@ export function computeZoomStepDistance({
     );
 }
 
-export async function createHandController({
+export function createHandController({
     video,
     camera,
     controls,
     onStatus = () => {},
     overlayCanvas = null,
-    onGesture = () => {}
+    onGesture = () => {},
+    sensitivity = null,
+    deviceId = "",
+    onCamerasChange = null
 }) {
-    const gesture = createGestureState({ mirrored: true, initialMode: "model" });
+    const gesture = createGestureState({ mirrored: true, initialMode: "model", sensitivity });
     const spherical = new THREE.Spherical();
+    const scratchOffset = new THREE.Vector3();
+    const scratchPosition = new THREE.Vector3();
+    const scratchRight = new THREE.Vector3(1, 0, 0);
+    const scratchUp = new THREE.Vector3(0, 1, 0);
+    const scratchDelta = new THREE.Vector3();
+    const scratchTarget = new THREE.Vector3();
+    const scratchActualDelta = new THREE.Vector3();
+    const scratchCenter = new THREE.Vector3();
+    const scratchForward = new THREE.Vector3();
     const raycaster = new THREE.Raycaster();
     const overlay = createHandOverlay(overlayCanvas, video);
+    const overlayDimensions = { width: 0, height: 0 };
+    let lastOverlayMode = null;
+    let lastVisibleHandCount = -1;
 
     let visionInstance = null;
     let landmarker = null;
@@ -375,6 +442,8 @@ export async function createHandController({
 
     let stream = null;
     let running = false;
+    let selectedDeviceId = String(deviceId || "").trim();
+    let activeDeviceId = "";
     let startingPromise = null;
     let disposed = false;
 
@@ -387,6 +456,7 @@ export async function createHandController({
     let activeHandCount = 0;
     let inGracePeriod = false;
     let object = null;
+    let zoomMeshCandidates = null;
     let statusState = null;
 
     // Estado de sesión de zoom incremental con ancla 3D proyectada en el punto medio entre ambas manos
@@ -463,28 +533,130 @@ export async function createHandController({
         }
     }
 
-    async function acquireCameraStream() {
-        if (!navigator?.mediaDevices?.getUserMedia) {
+    const getMediaDevices = () => globalThis.navigator?.mediaDevices;
+
+    async function notifyCameras() {
+        const devices = await listVideoDevices();
+        onCamerasChange?.({ devices, selectedDeviceId, activeDeviceId });
+        return devices;
+    }
+
+    async function acquireCameraStream(preferredDeviceId = "") {
+        const mediaDevices = getMediaDevices();
+        if (!mediaDevices?.getUserMedia) {
             throw new Error("El navegador no permite acceso a la cámara en este contexto");
         }
-        try {
-            return await navigator.mediaDevices.getUserMedia({
+        if (stream) {
+            for (const track of stream.getTracks?.() || []) track.stop();
+            stream = null;
+        }
+        if (video) video.srcObject = null;
+
+        const retryable = new Set(["OverconstrainedError", "ConstraintNotSatisfiedError", "NotReadableError", "AbortError"]);
+        if (preferredDeviceId) {
+            const exact = (withSize) => mediaDevices.getUserMedia({
                 audio: false,
                 video: {
-                    width: { ideal: 640 },
-                    height: { ideal: 480 },
-                    facingMode: "user"
+                    deviceId: { exact: preferredDeviceId },
+                    ...(withSize ? { width: { ideal: 320, max: 640 }, height: { ideal: 240, max: 480 }, frameRate: { ideal: 30, max: 30 } } : {})
                 }
             });
-        } catch (err) {
-            if (err?.name === "OverconstrainedError" || err?.name === "ConstraintNotSatisfiedError") {
-                return await navigator.mediaDevices.getUserMedia({
-                    audio: false,
-                    video: true
-                });
+            try {
+                return await exact(true);
+            } catch (err) {
+                if (!retryable.has(err?.name)) throw localizeCameraError(err);
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                try {
+                    return await exact(false);
+                } catch (retryError) {
+                    throw new Error("La cámara seleccionada está desconectada o en uso. Elige otra cámara o libera el dispositivo e intenta de nuevo.", { cause: retryError });
+                }
             }
-            throw err;
         }
+
+        const devices = await listVideoDevices(mediaDevices).catch(() => []);
+        const physicalDevices = sortVideoDevicesForAuto(devices).filter((item) => item.deviceId && !item.isVirtual);
+        const shouldPreferPhysical = devices.some((item) => item.deviceId) && devices[0]?.isVirtual && physicalDevices.length > 0;
+        const tryExact = async (device) => {
+            const constraints = (withSize) => ({
+                audio: false,
+                video: {
+                    deviceId: { exact: device.deviceId },
+                    ...(withSize ? { width: { ideal: 320, max: 640 }, height: { ideal: 240, max: 480 }, frameRate: { ideal: 30, max: 30 } } : {})
+                }
+            });
+            try {
+                return await mediaDevices.getUserMedia(constraints(true));
+            } catch (error) {
+                if (!retryable.has(error?.name)) throw error;
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                return mediaDevices.getUserMedia(constraints(false));
+            }
+        };
+        if (shouldPreferPhysical) {
+            for (const device of physicalDevices) {
+                try { return await tryExact(device); } catch { /* probar la siguiente cámara física */ }
+            }
+        }
+
+        const attempts = [
+            () => mediaDevices.getUserMedia({
+                audio: false,
+                video: {
+                    width: { ideal: 320, max: 640 },
+                    height: { ideal: 240, max: 480 },
+                    frameRate: { ideal: 30, max: 30 },
+                    facingMode: "user"
+                }
+            }),
+            () => mediaDevices.getUserMedia({ audio: false, video: true })
+        ];
+        const errors = [];
+        try {
+            return await attempts[0]();
+        } catch (err) {
+            errors.push(err);
+            if (!retryable.has(err?.name)) throw localizeCameraError(err);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        try {
+            return await attempts[1]();
+        } catch (err) {
+            errors.push(err);
+            if (!retryable.has(err?.name)) throw localizeCameraError(err);
+        }
+
+        if (typeof mediaDevices.enumerateDevices === "function") {
+            let devices = [];
+            try { devices = sortVideoDevicesForAuto(await listVideoDevices(mediaDevices)); } catch (err) { errors.push(err); }
+            for (const device of devices.filter((item) => item.deviceId)) {
+                try {
+                    return await mediaDevices.getUserMedia({
+                        audio: false,
+                        video: { deviceId: { exact: device.deviceId } }
+                    });
+                } catch (err) {
+                    errors.push(err);
+                    if (!retryable.has(err?.name)) throw localizeCameraError(err);
+                }
+            }
+        }
+        throw localizeCameraError(errors.at(-1) || errors[0]);
+    }
+
+    function localizeCameraError(error) {
+        const names = new Set(["NotReadableError", "OverconstrainedError", "ConstraintNotSatisfiedError", "AbortError"]);
+        if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
+            return new Error("Permiso de cámara denegado. Habilita el acceso a la cámara en el navegador.", { cause: error });
+        }
+        if (error?.name === "NotFoundError") {
+            return new Error("No se detectó ninguna cámara conectada en este equipo.", { cause: error });
+        }
+        if (names.has(error?.name) || /Could not start video source/i.test(error?.message || "")) {
+            return new Error("La cámara está ocupada por otra pestaña o programa (cierra la otra pestaña o app de cámara y vuelve a intentar)", { cause: error });
+        }
+        return error;
     }
 
     async function ensureLandmarker() {
@@ -530,10 +702,12 @@ export async function createHandController({
             report("loading", "Cargando detección de manos…");
             try {
                 if (!stream || !stream.active) {
-                    stream = await acquireCameraStream();
+                    stream = await acquireCameraStream(selectedDeviceId);
                 }
 
                 await playVideoSafely(video, stream);
+                activeDeviceId = stream.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedDeviceId || "";
+                await notifyCameras();
                 await ensureLandmarker();
 
                 overlay.resize();
@@ -574,6 +748,7 @@ export async function createHandController({
             stream.getTracks().forEach((track) => track.stop());
             stream = null;
         }
+        activeDeviceId = "";
         hideVideoPreview();
 
         overlay.clear();
@@ -604,6 +779,62 @@ export async function createHandController({
     function getMode() {
         return gesture.getMode();
     }
+
+    async function getVideoDevices() {
+        return notifyCameras();
+    }
+
+    async function probeVideoDevices() {
+        let devices = await listVideoDevices();
+        if (devices.some((item) => !item.hasLabel) && !running) {
+            const mediaDevices = getMediaDevices();
+            try {
+                const temporaryStream = await mediaDevices.getUserMedia({ audio: false, video: true });
+                for (const track of temporaryStream.getTracks?.() || []) track.stop();
+                devices = await getVideoDevices();
+            } catch {
+                onCamerasChange?.({ devices, selectedDeviceId, activeDeviceId });
+            }
+        } else {
+            onCamerasChange?.({ devices, selectedDeviceId, activeDeviceId });
+        }
+        return devices;
+    }
+
+    function getSelectedDeviceId() { return selectedDeviceId; }
+    function getActiveDeviceId() { return activeDeviceId; }
+
+    async function setDeviceId(nextDeviceId, { restartIfRunning = true } = {}) {
+        selectedDeviceId = String(nextDeviceId || "").trim();
+        if (!running || !restartIfRunning) {
+            await notifyCameras();
+            return;
+        }
+        running = false;
+        if (stream) {
+            for (const track of stream.getTracks?.() || []) track.stop();
+            stream = null;
+        }
+        if (video) video.srcObject = null;
+        try {
+            stream = await acquireCameraStream(selectedDeviceId);
+            await playVideoSafely(video, stream);
+            activeDeviceId = stream.getVideoTracks?.()[0]?.getSettings?.()?.deviceId || selectedDeviceId || "";
+            lastVideoTime = -1;
+            running = true;
+            await notifyCameras();
+        } catch (error) {
+            stream?.getTracks?.().forEach((track) => track.stop());
+            stream = null;
+            activeDeviceId = "";
+            hideVideoPreview();
+            throw error;
+        }
+    }
+
+    const mediaDevices = getMediaDevices();
+    const onDeviceChange = () => { void getVideoDevices().catch(() => {}); };
+    mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
 
     function update(deltaSeconds) {
         if (disposed || !running) return;
@@ -664,14 +895,23 @@ export async function createHandController({
                     }
                 }
 
-                overlay.resize();
             }
 
+            const lastOverlayWidth = overlayDimensions.width;
+            const lastOverlayHeight = overlayDimensions.height;
+            if (video && (video.videoWidth !== lastOverlayWidth || video.videoHeight !== lastOverlayHeight)) {
+                overlay.resize();
+                overlayDimensions.width = video?.videoWidth || 0;
+                overlayDimensions.height = video?.videoHeight || 0;
+                overlayDimensions.width = video.videoWidth;
+            }
+
+            const currentDistance = camera.position.distanceTo(controls.target);
             const state = gesture.update({
                 hands,
                 handednesses,
                 deltaSeconds: dt,
-                cameraDistance: camera.position.distanceTo(controls.target),
+                cameraDistance: currentDistance,
                 hasFreshFrame: didRunDetection
             });
             activeHandCount = state.handCount || 0;
@@ -680,12 +920,16 @@ export async function createHandController({
                 ? state.activeHands
                 : [];
 
-            overlay.draw({
-                hands: visibleHands,
-                mode: state.mode,
-                pinchRatio: state.pinchRatio,
-                fistRatio: state.fistRatio
-            });
+            if (didRunDetection || state.mode !== lastOverlayMode || visibleHands.length !== lastVisibleHandCount) {
+                overlay.draw({
+                    hands: visibleHands,
+                    mode: state.mode,
+                    pinchRatio: state.pinchRatio,
+                    fistRatio: state.fistRatio
+                });
+                lastOverlayMode = state.mode;
+                lastVisibleHandCount = visibleHands.length;
+            }
 
             if (typeof onGesture === "function" && Array.isArray(state.gestures) && state.gestures.length > 0) {
                 for (const g of state.gestures) {
@@ -721,14 +965,13 @@ export async function createHandController({
 
             if (camera && controls && controls.target) {
                 controls.enabled = true;
-                const currentDistance = camera.position.distanceTo(controls.target);
 
                 // 1. Rotación orbital con 1 mano abierta
                 if (state.mode === "rotating" && !state.changed && !state.reentryStabilizing) {
                     resetZoomSession();
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.ROTATION_SMOOTHING * dt);
                     if (Number.isFinite(factor) && factor > 0 && (state.rotationX !== 0 || state.rotationY !== 0)) {
-                        const offset = camera.position.clone().sub(controls.target);
+                        const offset = scratchOffset.copy(camera.position).sub(controls.target);
                         if (offset.lengthSq() > 0.0001) {
                             spherical.setFromVector3(offset);
                             const nextTheta = spherical.theta - state.rotationY * factor;
@@ -739,7 +982,7 @@ export async function createHandController({
                             if (Number.isFinite(nextTheta) && Number.isFinite(nextPhi)) {
                                 spherical.theta = nextTheta;
                                 spherical.phi = nextPhi;
-                                const newPos = controls.target.clone().add(new THREE.Vector3().setFromSpherical(spherical));
+                                const newPos = scratchPosition.setFromSpherical(spherical).add(controls.target);
                                 if (Number.isFinite(newPos.x) && Number.isFinite(newPos.y) && Number.isFinite(newPos.z)) {
                                     camera.position.copy(newPos);
                                     controls.update();
@@ -755,17 +998,17 @@ export async function createHandController({
                     const factor = 1 - Math.exp(-GESTURE_SETTINGS.PAN_SMOOTHING * dt);
                     if (Number.isFinite(factor) && factor > 0 && (state.panDeltaX !== 0 || state.panDeltaY !== 0)) {
                         const panSpeed = currentDistance * GESTURE_SETTINGS.PAN_SENSITIVITY * factor;
-                        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
-                        const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+                        const camRight = scratchRight.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+                        const camUp = scratchUp.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
 
-                        const deltaWorld = new THREE.Vector3()
+                        const deltaWorld = scratchDelta.set(0, 0, 0)
                             .addScaledVector(camRight, -state.panDeltaX * panSpeed)
                             .addScaledVector(camUp, state.panDeltaY * panSpeed);
 
                         if (Number.isFinite(deltaWorld.x) && Number.isFinite(deltaWorld.y) && Number.isFinite(deltaWorld.z)) {
-                            const oldTarget = controls.target.clone();
-                            const newTarget = oldTarget.clone().add(deltaWorld).clamp(modelBounds.minPan, modelBounds.maxPan);
-                            const actualDelta = newTarget.clone().sub(oldTarget);
+                            const oldTarget = controls.target;
+                            const newTarget = scratchTarget.copy(oldTarget).add(deltaWorld).clamp(modelBounds.minPan, modelBounds.maxPan);
+                            const actualDelta = scratchActualDelta.copy(newTarget).sub(oldTarget);
 
                             camera.position.add(actualDelta);
                             controls.target.copy(newTarget);
@@ -788,7 +1031,8 @@ export async function createHandController({
                             camera,
                             target: controls.target,
                             object,
-                            raycaster
+                            raycaster,
+                            meshCandidates: zoomMeshCandidates
                         });
                         zoomSession.active = true;
                         zoomSession.wasMoving = false;
@@ -809,7 +1053,8 @@ export async function createHandController({
                                 camera,
                                 target: controls.target,
                                 object,
-                                raycaster
+                                raycaster,
+                                meshCandidates: zoomMeshCandidates
                             });
                             zoomSession.anchor = anchorResult.point;
                             zoomSession.targetDistance = THREE.MathUtils.clamp(
@@ -845,17 +1090,19 @@ export async function createHandController({
                             });
                         }
                         if (state.zoomFactor > 1) {
-                            const center = object?.getWorldPosition?.(new THREE.Vector3()) || new THREE.Vector3();
+                            const center = object?.getWorldPosition?.(scratchCenter);
+                            if (!center) scratchCenter.set(0, 0, 0);
+                            const safeCenter = center || scratchCenter;
                             const depth = THREE.MathUtils.clamp(1 - currentDistance / (activeModelRadius * 0.3), 0, 1);
-                            controls.target.lerp(center, Math.min(0.18, depth * 0.08));
-                            zoomSession.anchor?.lerp(center, Math.min(0.18, depth * 0.08));
+                            controls.target.lerp(safeCenter, Math.min(0.18, depth * 0.08));
+                            zoomSession.anchor?.lerp(safeCenter, Math.min(0.18, depth * 0.08));
                         }
                         // Al agotar el rango, cada gesto adicional se convierte en avance suave dentro del modelo.
                         const requested = Math.max(0, -Math.log(state.zoomFactor) * radiusForDolly());
                         if (currentDistance <= modelBounds.minDistance * 1.05 && state.zoomFactor < 1 && requested > 0) {
                             const forward = zoomSession.anchor
-                                ? zoomSession.anchor.clone().sub(camera.position)
-                                : new THREE.Vector3();
+                                ? scratchForward.copy(zoomSession.anchor).sub(camera.position)
+                                : scratchForward.set(0, 0, 0);
                             if (!zoomSession.anchor) camera.getWorldDirection(forward);
                             const capped = Math.min(requested * 0.08, Math.max(0.02, radiusForDolly() * 0.025));
                             applyDollyThrough({ camera, target: controls.target, distance: capped, direction: forward });
@@ -897,10 +1144,10 @@ export async function createHandController({
                         const targetDist = THREE.MathUtils.clamp(currentDistance, modelBounds.minDistance, modelBounds.maxDistance);
                         const returnFactor = 1 - Math.exp(-4 * dt);
                         const returnDist = THREE.MathUtils.lerp(currentDistance, targetDist, returnFactor);
-                        const dir = camera.position.clone().sub(controls.target);
+                        const dir = scratchOffset.copy(camera.position).sub(controls.target);
                         if (dir.lengthSq() > 0.0001 && Number.isFinite(returnDist)) {
                             dir.normalize();
-                            camera.position.copy(controls.target.clone().addScaledVector(dir, returnDist));
+                            camera.position.copy(scratchPosition.copy(controls.target).addScaledVector(dir, returnDist));
                             controls.update();
                         }
                     }
@@ -919,6 +1166,7 @@ export async function createHandController({
     function dispose() {
         stop();
         disposed = true;
+        mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
         overlay.dispose();
         try {
             landmarker?.close();
@@ -939,16 +1187,42 @@ export async function createHandController({
             return running;
         },
         update,
+        setSensitivity(next) {
+            return gesture.setSensitivity(next);
+        },
+        getSensitivity() {
+            return gesture.getSensitivity();
+        },
         setObject(nextObject) {
             object = nextObject;
             resetZoomSession();
             updateBounds(nextObject);
+            zoomMeshCandidates = [];
+            if (nextObject) {
+                nextObject.updateMatrixWorld(true);
+                nextObject.traverse((mesh) => {
+                    if (!mesh?.isMesh || mesh.isInstancedMesh || !mesh.geometry) return;
+                    const geometry = mesh.geometry;
+                    const triangles = geometry.index
+                        ? geometry.index.count / 3
+                        : (geometry.attributes.position?.count || 0) / 3;
+                    if (!(triangles < 35000)) return;
+                    if (!geometry.boundingBox) geometry.computeBoundingBox();
+                    if (!geometry.boundingBox) return;
+                    zoomMeshCandidates.push({ mesh, box: geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld) });
+                });
+            }
         },
         isHandDetected() {
             return running && (activeHandCount > 0 || inGracePeriod);
         },
         setMode,
         getMode,
+        getVideoDevices,
+        probeVideoDevices,
+        getSelectedDeviceId,
+        getActiveDeviceId,
+        setDeviceId,
         dispatchGesture: onGesture,
         dispose
     };

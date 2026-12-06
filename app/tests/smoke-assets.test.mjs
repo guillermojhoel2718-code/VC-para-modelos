@@ -36,19 +36,26 @@ function readJsonArray(relPath) {
     return parsed;
 }
 
-// 1. Validar registro Speckle; se permite URL vac?a para entradas a?n no configuradas.
+// 1. Validar registro Speckle con las 2 entradas activas y sus respaldos GLB/JSON empaquetados.
 const speckleModels = readJsonArray("models/speckle.json");
-assert.equal(speckleModels.length, 2, "speckle.json debe registrar ambas pesta?as");
+assert.equal(speckleModels.length, 2, "speckle.json debe registrar ambas pestañas");
 assert.equal(speckleModels[0].nombre, "Complejo");
-assert.match(speckleModels[0].url, /^https:\/\/app\.speckle\.systems\/projects\//);
-assert.equal(speckleModels[1].nombre, "Modelo 2");
-assert.equal(speckleModels[1].url, "");
+assert.match(speckleModels[0].url, /^https:\/\/app\.speckle\.systems\/projects\/36245d37b1\/models\/369e4cd059/);
+assert.equal(speckleModels[1].nombre, "Edificio Educación");
+assert.match(speckleModels[1].url, /^https:\/\/app\.speckle\.systems\/projects\/7f8f4ae3e2\/models\/aff8a2f91c/);
 for (const entry of speckleModels) {
     assert.ok(typeof entry.key === "string" && entry.key.trim());
     assert.ok(typeof entry.nombre === "string" && entry.nombre.trim());
     assert.ok(Number.isFinite(Number(entry.orden)));
 }
-assert.ok(fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.glb")), "Falta el respaldo GLB Speckle");
+for (const modelId of ["369e4cd059", "aff8a2f91c"]) {
+    const glbPath = path.resolve(publicDir, `models/speckle/${modelId}.glb`);
+    const jsonPath = path.resolve(publicDir, `models/speckle/${modelId}.json`);
+    assert.ok(fs.existsSync(glbPath) && fs.statSync(glbPath).size > 0, `Falta el respaldo GLB Speckle: ${modelId}.glb`);
+    assert.ok(fs.existsSync(jsonPath) && fs.statSync(jsonPath).size > 0, `Falta el descriptor JSON Speckle: ${modelId}.json`);
+}
+assert.ok(!fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.glb")), "El GLB obsoleto b94f356e70.glb debe haberse eliminado");
+assert.ok(!fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.json")), "El JSON obsoleto b94f356e70.json debe haberse eliminado");
 assert.ok(!fs.existsSync(path.resolve(publicDir, "models/complejo")), "Los GLB de ejemplo no deben estar en public/");
 assert.ok(!fs.existsSync(path.resolve(publicDir, "models/educacion")), "Los GLB de ejemplo no deben estar en public/");
 

@@ -10,9 +10,33 @@ import {
     loadIdleSeconds,
     saveIdleSeconds
 } from "./idle-recenter.js";
+import { loadSensitivity, saveSensitivity } from "./sensitivity.js";
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(["fbx", "glb", "gltf"]);
 const LARGE_UPLOAD_WARNING_BYTES = 150 * 1024 * 1024; // 150 MB
+const CAMERA_DEVICE_STORAGE_KEY = "sanluis.cameraDeviceId";
+
+function loadSelectedCameraDeviceId() {
+    try {
+        return String(localStorage.getItem(CAMERA_DEVICE_STORAGE_KEY) || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+function saveSelectedCameraDeviceId(deviceId) {
+    const normalized = String(deviceId || "").trim();
+    try {
+        if (normalized) {
+            localStorage.setItem(CAMERA_DEVICE_STORAGE_KEY, normalized);
+        } else {
+            localStorage.removeItem(CAMERA_DEVICE_STORAGE_KEY);
+        }
+    } catch {
+        // Ignorar errores de almacenamiento (modo privado o cuota)
+    }
+    return normalized;
+}
 
 function getAutoRotateSettings() {
     const gs = gestureStateModule.GESTURE_SETTINGS || {};
@@ -21,8 +45,9 @@ function getAutoRotateSettings() {
     const ramp = Number.isFinite(gs.AUTO_ROTATE_RAMP) ? gs.AUTO_ROTATE_RAMP : 2.5;
     return { delayMs, speed, ramp };
 }
-// Estado global de la aplicaciÃ³n
+// Estado global de la aplicación
 let scene = null;
+let modelContainer = null;
 let camera = null;
 let renderer = null;
 let cameraControls = null;
@@ -33,7 +58,7 @@ let ui = null;
 let asciiBg = null;
 
 
-// Modelos subidos temporalmente en esta sesiÃ³n (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
+// Modelos subidos temporalmente en esta sesión (solo se conserva File en memoria; mallas fuera de escena se liberan con disposeModel)
 const sessionUploads = [];
 let sessionUploadCounter = 0;
 
@@ -51,18 +76,50 @@ let isDraggingFile = false;
 let isUserInteracting = false;
 let lastUserInteractionTime = performance.now();
 let idleSeconds = loadIdleSeconds();
+let sensitivity = loadSensitivity();
+let selectedCameraDeviceId = loadSelectedCameraDeviceId();
 let idleAutoRotateAmount = 0;
+const ASCII_RESUME_DELAY_MS = 300;
+let isAsciiPausedForInteraction = false;
+let asciiResumeTimerId = null;
+let activeHandState = "idle";
 const idleRecenterTimer = createIdleRecenterTimer({ delayMs: idleSeconds * 1000 });
 let idleRecenterStarted = false;
 let isPageVisible = !document.hidden;
 let isRenderLoopRunning = false;
 let lastFrameTime = performance.now();
 
+const releaseCameraOnPageExit = () => handController?.stop?.();
+window.addEventListener("pagehide", releaseCameraOnPageExit);
+window.addEventListener("beforeunload", releaseCameraOnPageExit);
+
 // Medidor ligero de FPS (activado con ?debug=1)
 const isDebugMode = new URLSearchParams(window.location.search).get("debug") === "1";
 let fpsWidget = null;
 let frameCount = 0;
 let lastFpsUpdateTime = performance.now();
+let emaFrameMs = 16.7;
+let lastInteractionTime = 0;
+let currentPixelRatio = 1;
+const DPR_INTERACTION_GRACE_MS = 220;
+const DPR_DOWN_COOLDOWN_MS = 180;
+let sceneDirty = true;
+let settledFrames = 0;
+let activeModelTriangleCount = 0;
+let lastDprChangeTime = 0;
+let heavyModelRestTimer = 0;
+let lastRenderedPositionX = NaN;
+let lastRenderedPositionY = NaN;
+let lastRenderedPositionZ = NaN;
+let lastRenderedQuaternionX = NaN;
+let lastRenderedQuaternionY = NaN;
+let lastRenderedQuaternionZ = NaN;
+let lastRenderedQuaternionW = NaN;
+let lastRenderedTargetX = NaN;
+let lastRenderedTargetY = NaN;
+let lastRenderedTargetZ = NaN;
+let lastRenderedNear = NaN;
+let lastRenderedFar = NaN;
 
 function createFpsWidget() {
     if (!isDebugMode || fpsWidget) return;
@@ -91,7 +148,12 @@ function updateFps(now) {
     if (elapsed >= 500) {
         const fps = Math.round((frameCount * 1000) / elapsed);
         const ms = (elapsed / frameCount).toFixed(1);
-        fpsWidget.textContent = `FPS: ${fps} (${ms} ms)`;
+        const info = renderer?.info;
+        const triangles = info?.render?.triangles || 0;
+        const triangleLabel = triangles >= 1_000_000
+            ? `${(triangles / 1_000_000).toFixed(1)}M`
+            : triangles.toLocaleString();
+        fpsWidget.textContent = `${settledFrames >= 2 ? "IDLE" : `FPS: ${fps} (${ms} ms)`} · DC: ${info?.render?.calls || 0} · Tris: ${triangleLabel} · DPR: ${currentPixelRatio.toFixed(2)}`;
         frameCount = 0;
         lastFpsUpdateTime = now;
     }
@@ -134,8 +196,8 @@ function disposeModelSafe(modelObj) {
 }
 
 /**
- * Detiene al instante la rotaciÃ³n automÃ¡tica sin cÃ¡mara y reinicia el temporizador de 2 s.
- * Solo actÃºa sobre OrbitControls cuando el controlador de manos NO estÃ¡ corriendo.
+ * Detiene al instante la rotación automática sin cámara y reinicia el temporizador de 2 s.
+ * Solo actúa sobre OrbitControls cuando el controlador de manos NO está corriendo.
  */
 function stopIdleAutoRotateAndResetTimer() {
     lastUserInteractionTime = performance.now();
@@ -156,6 +218,42 @@ function setIdleSeconds(nextSeconds) {
         cameraControls?.cancelIdleRecenter?.();
     }
     return idleSeconds;
+}
+
+function setSensitivity(next) {
+    sensitivity = saveSensitivity(
+        next && typeof next === "object" ? { ...sensitivity, ...next } : next
+    );
+    cameraControls?.setSensitivity?.(sensitivity);
+    handController?.setSensitivity?.(sensitivity);
+    ui?.setSensitivity?.(sensitivity);
+    return { ...sensitivity };
+}
+
+function clearAsciiResumeTimer() {
+    if (asciiResumeTimerId !== null) {
+        clearTimeout(asciiResumeTimerId);
+        asciiResumeTimerId = null;
+    }
+}
+
+function pauseAsciiForInteraction() {
+    clearAsciiResumeTimer();
+    if (!isAsciiPausedForInteraction) {
+        isAsciiPausedForInteraction = true;
+        asciiBg?.pause?.();
+    }
+}
+
+function scheduleAsciiResumeAfterInteraction() {
+    if (!isAsciiPausedForInteraction || asciiResumeTimerId !== null) return;
+    asciiResumeTimerId = setTimeout(() => {
+        asciiResumeTimerId = null;
+        isAsciiPausedForInteraction = false;
+        if (isPageVisible && (ui?.getMode?.() || "model") === "model") {
+            asciiBg?.resume?.();
+        }
+    }, ASCII_RESUME_DELAY_MS);
 }
 
 function normalizeProgressValue(eventOrNumber) {
@@ -196,23 +294,37 @@ function stripFileExtension(fileName) {
 }
 
 /**
- * Resuelve una ruta de modelo contra el base URL de Vite y la ubicaciÃ³n actual
+ * Resuelve una ruta de modelo contra el base URL de Vite y la ubicación actual
  * para evitar fallos de fetch en modos portable o bajo subrutas relativas.
  */
 function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}) {
-    if (activeModel && activeModel !== nextObject3d) {
-        scene.remove(activeModel);
-        if (activeModelSource === "speckle") speckleLoader.disposeSpeckleModel(activeModel);
-        else disposeModelSafe(activeModel);
-        activeModel = null;
+    while (modelContainer?.children?.length > 0) {
+        const child = modelContainer.children[0];
+        modelContainer.remove(child);
+        try {
+            if (child === activeModel && activeModelSource === "speckle") speckleLoader.disposeSpeckleModel(child);
+            else disposeModelSafe(child);
+        } catch (error) {
+            console.warn("No se pudo liberar completamente un modelo anterior:", error);
+        }
     }
 
     activeModel = nextObject3d;
     activeModelSource = String(nextKey).startsWith("speckle:") ? "speckle" : "model";
     activeModelKey = nextKey;
-    scene.add(activeModel);
+    modelContainer.add(activeModel);
+    activeModelTriangleCount = 0;
+    activeModel.traverse((node) => {
+        if (node.isMesh && node.geometry) {
+            const position = node.geometry.getAttribute("position");
+            const index = node.geometry.index;
+            activeModelTriangleCount += Math.floor((index ? index.count : position?.count || 0) / 3);
+        }
+    });
+    sceneDirty = true;
+    settledFrames = 0;
 
-    // Sincronizar lÃ­mites de gestos, encuadrar cÃ¡mara y recalcular lÃ­mites de zoom/pan segÃºn tamaÃ±o
+    // Sincronizar límites de gestos, encuadrar cámara y recalcular límites de zoom/pan según tamaño
     handController?.setObject?.(activeModel);
     if (cameraControls) {
         cameraControls.fitToObject(activeModel);
@@ -224,8 +336,16 @@ function applyNewActiveModel(nextObject3d, nextKey, { sessionLabel = null } = {}
 
 function suspendCurrentSpeckleModel() {
     if (!activeModel || activeModelSource !== "speckle") return;
-    scene.remove(activeModel);
-    speckleLoader.disposeSpeckleModel(activeModel);
+    while (modelContainer?.children?.length > 0) {
+        const child = modelContainer.children[0];
+        modelContainer.remove(child);
+        try {
+            if (child === activeModel && activeModelSource === "speckle") speckleLoader.disposeSpeckleModel(child);
+            else disposeModelSafe(child);
+        } catch (error) {
+            console.warn("No se pudo liberar completamente un modelo anterior:", error);
+        }
+    }
     activeModel = null;
     activeModelKey = null;
     handController?.setObject?.(null);
@@ -259,7 +379,7 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
     if (activeModel && (activeSpeckleTabKey !== targetTabKey || activeSpeckleUrl !== url || forceReload)) {
         if (activeModelSource === "speckle") suspendCurrentSpeckleModel();
         else {
-            scene.remove(activeModel);
+            modelContainer.remove(activeModel);
             disposeModelSafe(activeModel);
             activeModel = null;
             activeModelKey = null;
@@ -273,14 +393,14 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
     const requestId = ++currentLoadRequestId;
     isLoadingModel = true;
     stopIdleAutoRotateAndResetTimer();
-    ui?.setSpeckleStatus?.({ state: "loading", message: "Cargando modelo Speckleï¿½?ï¿½", progress: 0 });
+    ui?.setSpeckleStatus?.({ state: "loading", message: "Cargando modelo Speckle…", progress: 0 });
     try {
         if (staleWhileRevalidate) {
             let localCopy = null;
             try { localCopy = await speckleLoader.loadSpeckleLocalCopy(url); } catch { /* sin copia local */ }
             if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(localCopy?.object3d); return; }
             if (localCopy) {
-                if (!localCopy.object3d?.traverse) throw new Error("La copia local no contiene una escena vÃ¡lida");
+                if (!localCopy.object3d?.traverse) throw new Error("La copia local no contiene una escena válida");
                 activeSpeckleUrl = url;
                 activeSpeckleVersion = localCopy.versionId || null;
                 activeSpeckleMeta = { source: localCopy.source, versionId: localCopy.versionId, updatedAt: localCopy.updatedAt };
@@ -298,7 +418,7 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
             const latest = await speckleLoader.getLatestSpeckleVersion(url);
             if (requestId !== currentLoadRequestId) return;
             if (latest?.versionId === activeSpeckleVersion) {
-                ui?.setSpeckleStatus?.({ ...latest, source: "live", state: "ready", message: "El modelo ya estÃ¡ actualizado." });
+                ui?.setSpeckleStatus?.({ ...latest, source: "live", state: "ready", message: "El modelo ya está actualizado." });
                 return;
             }
             latestVersion = latest;
@@ -307,11 +427,11 @@ async function handleLoadSpeckle(url, { checkUpdate = false, staleWhileRevalidat
             preferCache: false,
             latestVersion,
             onProgress: (progress) => {
-                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Cargando modelo Speckleï¿½?ï¿½" });
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Cargando modelo Speckle…" });
             }
         });
         if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(result?.object3d); return; }
-        if (!result?.object3d?.traverse) throw new Error("El cargador no devolviÃ³ una escena 3D vÃ¡lida");
+        if (!result?.object3d?.traverse) throw new Error("El cargador no devolvió una escena 3D válida");
         if (staleWhileRevalidate && activeSpeckleVersion && result.versionId === activeSpeckleVersion) {
             speckleLoader.disposeSpeckleModel(result.object3d);
             ui?.setSpeckleStatus?.({ ...result, state: "ready" });
@@ -348,11 +468,11 @@ async function refreshSpeckleInBackground(url, requestId, localCopy, targetTabKe
             ui?.setSpeckleStatus?.({ ...localCopy, state: "ready" });
             return;
         }
-        ui?.setSpeckleStatus?.({ state: "loading", message: "Nueva versiÃ³n disponible, actualizandoï¿½?ï¿½", progress: 0 });
+        ui?.setSpeckleStatus?.({ state: "loading", message: "Nueva versión disponible, actualizando…", progress: 0 });
         const updated = await speckleLoader.loadSpeckleModel(url, {
             latestVersion: latest,
             onProgress: (progress) => {
-                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Nueva versiÃ³n disponible, actualizandoï¿½?ï¿½" });
+                if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ state: "loading", progress: normalizeProgressValue(progress), message: "Nueva versión disponible, actualizando…" });
             }
         });
         if (requestId !== currentLoadRequestId) { speckleLoader.disposeSpeckleModel(updated?.object3d); return; }
@@ -362,17 +482,17 @@ async function refreshSpeckleInBackground(url, requestId, localCopy, targetTabKe
         applyNewActiveModel(updated.object3d, `speckle:${url}`);
         ui?.setSpeckleStatus?.({ ...updated, state: "ready" });
     } catch (error) {
-        if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ ...localCopy, state: "ready", message: `Copia local disponible; no se pudo comprobar la actualizaciÃ³n (${error?.message || error}).` });
+        if (requestId === currentLoadRequestId) ui?.setSpeckleStatus?.({ ...localCopy, state: "ready", message: `Copia local disponible; no se pudo comprobar la actualización (${error?.message || error}).` });
     }
 }
 
 /**
  * Procesa un archivo local (.fbx, .glb, .gltf) usando loadModelFromFile de model-loader.js,
- * lo registra en la sesiÃ³n actual en memoria y lo abre inmediatamente en el visor 3D.
+ * lo registra en la sesión actual en memoria y lo abre inmediatamente en el visor 3D.
  */
 async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
     if (!file || typeof file.name !== "string") {
-        const msg = "ï¿½?ï¿½ No se recibiÃ³ ningÃºn archivo vÃ¡lido.";
+        const msg = "⚠ No se recibió ningún archivo válido.";
         ui?.showUploadFeedback?.(msg);
         ui?.showError?.(msg, { preserveCamera: true });
         return false;
@@ -380,14 +500,14 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
     const ext = extractFileExtension(file.name);
     if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
-        const invalidMsg = `ï¿½?ï¿½ ExtensiÃ³n no vÃ¡lida (${ext ? `.${ext}` : "sin extensiÃ³n"}) en "${file.name}". Solo se admiten archivos .fbx, .glb y .gltf.`;
+        const invalidMsg = `⚠ Extensión no válida (${ext ? `.${ext}` : "sin extensión"}) en "${file.name}". Solo se admiten archivos .fbx, .glb y .gltf.`;
         ui?.showUploadFeedback?.(invalidMsg);
         ui?.showError?.(invalidMsg, { preserveCamera: true });
         return false;
     }
 
     if (file.size === 0) {
-        const emptyMsg = `ï¿½?ï¿½ El archivo "${file.name}" estÃ¡ vacÃ­o o corrupto (0 bytes).`;
+        const emptyMsg = `⚠ El archivo "${file.name}" está vacío o corrupto (0 bytes).`;
         ui?.showUploadFeedback?.(emptyMsg);
         ui?.showError?.(emptyMsg, { preserveCamera: true });
         return false;
@@ -395,7 +515,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
     const loadModelFromFile = Reflect.get(modelLoader, "loadModelFromFile");
     if (typeof loadModelFromFile !== "function") {
-        const missingExportMsg = `ï¿½?ï¿½ La funciÃ³n loadModelFromFile aÃºn no estÃ¡ disponible en model-loader.js para abrir "${file.name}".`;
+        const missingExportMsg = `⚠ La función loadModelFromFile aún no está disponible en model-loader.js para abrir "${file.name}".`;
         ui?.showUploadFeedback?.(missingExportMsg);
         ui?.showError?.(missingExportMsg, { preserveCamera: true });
         return false;
@@ -404,7 +524,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
     const isVeryLarge = file.size > LARGE_UPLOAD_WARNING_BYTES;
     const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
     if (isVeryLarge) {
-        const warnLarge = `ï¿½?ï¿½ Archivo muy grande (${sizeMB} MB > 150 MB): leyendo "${file.name}", el procesamiento puede tardarï¿½?ï¿½`;
+        const warnLarge = `⚠ Archivo muy grande (${sizeMB} MB > 150 MB): leyendo "${file.name}", el procesamiento puede tardar…`;
         ui?.showUploadFeedback?.(warnLarge);
         ui?.showError?.(warnLarge, { preserveCamera: true });
     } else {
@@ -430,7 +550,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
         const object3d = result?.object3d || result?.model;
         if (!object3d || typeof object3d.traverse !== "function") {
-            throw new Error("El archivo no devolviÃ³ una escena 3D vÃ¡lida");
+            throw new Error("El archivo no devolvió una escena 3D válida");
         }
 
         if (requestId !== currentLoadRequestId) {
@@ -470,7 +590,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
 
         if (isVeryLarge) {
             ui?.showUploadFeedback?.(
-                `ï¿½?ï¿½ Archivo grande (${sizeMB} MB) cargado en memoria temporal: "${file.name}".`
+                `⚠ Archivo grande (${sizeMB} MB) cargado en memoria temporal: "${file.name}".`
             );
             ui?.clearError?.({ onlyModelError: true });
         } else {
@@ -496,7 +616,7 @@ async function handleUploadFile(file, { existingSessionEntry = null } = {}) {
             }
 
             const detail = error?.message || "archivo corrupto o formato no soportado";
-            const corruptMsg = `ï¿½?ï¿½ No se pudo abrir "${file.name}": ${detail}`;
+            const corruptMsg = `⚠ No se pudo abrir "${file.name}": ${detail}`;
             ui?.showUploadFeedback?.(corruptMsg);
             ui?.showError?.(corruptMsg, { preserveCamera: true });
         }
@@ -524,7 +644,7 @@ async function handleSelectSessionModel(sessionId) {
 }
 
 /**
- * Alterna el estado de la cÃ¡mara entre encendida y apagada usando el contrato
+ * Alterna el estado de la cámara entre encendida y apagada usando el contrato
  * de handController (start / stop / isRunning).
  */
 async function toggleCamera() {
@@ -566,20 +686,91 @@ async function toggleCamera() {
                 : true;
             ui?.setCameraActive?.(nowRunning);
             if (!nowRunning) {
-                ui?.showError?.("La cÃ¡mara no estÃ¡ disponible. Puedes explorar el modelo con el mouse.");
+                ui?.showError?.("La cámara no está disponible. Puedes explorar el modelo con el mouse.");
                 stopIdleAutoRotateAndResetTimer();
             } else {
                 requestAnimationFrame(() => handleResize(getSceneContainer()));
             }
         } catch (error) {
-            console.warn("Aviso al iniciar cÃ¡mara:", error);
+            console.warn("Aviso al iniciar cámara:", error);
             ui?.setCameraActive?.(false);
-            ui?.showError?.(`Error de cÃ¡mara: ${error?.message || error}`);
+            ui?.showError?.(`Error de cámara: ${error?.message || error}`);
             stopIdleAutoRotateAndResetTimer();
         } finally {
             ui?.setCameraLoading?.(false);
         }
     }
+}
+
+async function handleRefreshCameras() {
+    if (!handController) {
+        await initHandController();
+    }
+    if (!handController) {
+        const reason = lastHandControllerInitError?.message
+            ? `: ${lastHandControllerInitError.message}`
+            : "";
+        ui?.showError?.(`No se pudo inicializar el controlador de manos${reason}`);
+        return [];
+    }
+
+    ui?.setCameraRefreshLoading?.(true);
+    try {
+        const devices = (await handController.probeVideoDevices?.()) || [];
+        ui?.setCameraDevices?.(
+            devices,
+            selectedCameraDeviceId,
+            handController.getActiveDeviceId?.() || ""
+        );
+        if (devices.length > 0) {
+            ui?.clearError?.({ onlyModelError: false });
+        } else {
+            ui?.showError?.("No se detectaron cámaras disponibles.");
+        }
+        return devices;
+    } catch (error) {
+        ui?.showError?.(error?.message || "No se pudieron listar las cámaras disponibles.");
+        return [];
+    } finally {
+        ui?.setCameraRefreshLoading?.(false);
+    }
+}
+
+async function handleSelectCameraDevice(nextDeviceId) {
+    selectedCameraDeviceId = saveSelectedCameraDeviceId(nextDeviceId);
+    if (!handController) {
+        await initHandController();
+    }
+    if (!handController) return selectedCameraDeviceId;
+
+    const isRunning = typeof handController.isRunning === "function"
+        ? handController.isRunning()
+        : false;
+
+    if (isRunning) {
+        ui?.setCameraLoading?.(true);
+        try {
+            await handController.setDeviceId?.(selectedCameraDeviceId, { restartIfRunning: true });
+            ui?.clearError?.({ onlyModelError: false });
+            const nowRunning = typeof handController.isRunning === "function"
+                ? handController.isRunning()
+                : false;
+            ui?.setCameraActive?.(nowRunning);
+        } catch (error) {
+            ui?.showError?.(error?.message || "No se pudo cambiar de cámara");
+            const nowRunning = typeof handController.isRunning === "function"
+                ? handController.isRunning()
+                : false;
+            ui?.setCameraActive?.(nowRunning);
+        } finally {
+            ui?.setCameraLoading?.(false);
+        }
+    } else {
+        await handController.setDeviceId?.(selectedCameraDeviceId, { restartIfRunning: false });
+        ui?.clearError?.({ onlyModelError: false });
+    }
+
+    return selectedCameraDeviceId;
 }
 
 /**
@@ -588,6 +779,8 @@ async function toggleCamera() {
  */
 function handleReturnToModel() {
     isPageVisible = true;
+    sceneDirty = true;
+    settledFrames = 0;
     asciiBg?.resume?.();
 
     if (handController && typeof handController.setMode === "function") {
@@ -619,8 +812,14 @@ function handleSectionChange(section) {
     }
 
     if (mode === "model") {
+        sceneDirty = true;
+        settledFrames = 0;
+        clearAsciiResumeTimer();
+        isAsciiPausedForInteraction = false;
         asciiBg?.resume?.();
     } else {
+        clearAsciiResumeTimer();
+        isAsciiPausedForInteraction = false;
         asciiBg?.pause?.();
         stopIdleAutoRotateAndResetTimer();
     }
@@ -685,6 +884,8 @@ function initUIIntegration(models, initialKey) {
                 }
             },
             onStartCamera: () => toggleCamera(),
+            onSelectCameraDevice: (deviceId) => handleSelectCameraDevice(deviceId),
+            onRefreshCameras: () => handleRefreshCameras(),
             onResetCamera: () => resetCameraView(),
             onReturnToModel: () => handleReturnToModel(),
             onSectionChange: (section) => handleSectionChange(section),
@@ -693,7 +894,9 @@ function initUIIntegration(models, initialKey) {
             speckleModels: speckleRegistry,
             onLoadManualModel: navigateToManualUpload,
             idleSeconds,
-            onIdleSecondsChange: (val) => setIdleSeconds(val)
+            onIdleSecondsChange: (val) => setIdleSeconds(val),
+            sensitivity,
+            onSensitivityChange: (next) => setSensitivity(next)
         });
         return;
     } catch (error) {
@@ -742,24 +945,26 @@ function initUIIntegration(models, initialKey) {
         },
         setCameraActive(active) {
             if (startCamBtn) {
-                startCamBtn.textContent = active ? "Apagar cÃ¡mara" : "Activar cÃ¡mara";
+                startCamBtn.textContent = active ? "Apagar cámara" : "Activar cámara";
                 startCamBtn.classList.toggle("is-active", Boolean(active));
             }
         },
         setCameraLoading(loading) {
             if (startCamBtn) {
                 startCamBtn.disabled = Boolean(loading);
-                if (loading) startCamBtn.textContent = "Iniciando cÃ¡maraï¿½?ï¿½";
+                if (loading) startCamBtn.textContent = "Iniciando cámara…";
             }
         },
+        setCameraDevices() {},
+        setCameraRefreshLoading() {},
         showError(msg, { preserveCamera = false } = {}) {
-            const text = msg && String(msg).startsWith("ï¿½?ï¿½") ? msg : `ï¿½?ï¿½ ${msg || "CÃ¡mara no disponible"}`;
+            const text = msg && String(msg).startsWith("…") ? msg : `⚠ ${msg || "Cámara no disponible"}`;
             if (cameraError) {
                 cameraError.hidden = false;
                 cameraError.textContent = text;
             }
             if (!preserveCamera && startCamBtn) {
-                startCamBtn.textContent = "Activar cÃ¡mara";
+                startCamBtn.textContent = "Activar cámara";
                 startCamBtn.classList.remove("is-active");
                 startCamBtn.disabled = false;
             }
@@ -780,7 +985,9 @@ function initUIIntegration(models, initialKey) {
         prevCarousel() {},
         openCurrentCarousel() {},
         isDetailOpen: () => false,
-        getMode: () => "model"
+        getMode: () => "model",
+        setSensitivity() {},
+        getSensitivity: () => ({ ...sensitivity })
     };
 }
 
@@ -825,12 +1032,20 @@ async function initHandController() {
                     camera,
                     controls: cameraControls.controls,
                     overlayCanvas,
+                    sensitivity,
+                    deviceId: selectedCameraDeviceId,
+                    onCamerasChange: ({ devices, selectedDeviceId, activeDeviceId }) => {
+                        ui?.setCameraDevices?.(devices, selectedDeviceId, activeDeviceId);
+                    },
                     onStatus: (status) => {
+                        activeHandState = status?.state || "idle";
                         ui?.setHandStatus?.(status);
                     },
                     onGesture: handleGesture
                 });
+                handController.setSensitivity?.(sensitivity);
                 lastHandControllerInitError = null;
+                void handController.getVideoDevices?.();
 
                 if (activeModel) {
                     handController.setObject?.(activeModel);
@@ -847,7 +1062,7 @@ async function initHandController() {
             }
         } catch (error) {
             lastHandControllerInitError = error;
-            console.error("hand-controls.js no disponible o fallÃ³ al inicializar:", error);
+            console.error("hand-controls.js no disponible o falló al inicializar:", error);
         } finally {
             handControllerInitPromise = null;
         }
@@ -864,8 +1079,11 @@ function handleResize(container) {
 
     cameraControls.resize(width, height);
     renderer.setSize(width, height);
-    const dpr = window.devicePixelRatio || 1;
-    renderer.setPixelRatio(Math.min(dpr, 1.5));
+    currentPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    renderer.setPixelRatio(currentPixelRatio);
+    lastDprChangeTime = performance.now();
+    sceneDirty = true;
+    settledFrames = 0;
     asciiBg?.resize?.();
 }
 
@@ -878,6 +1096,8 @@ function renderLoop(now) {
     requestAnimationFrame(renderLoop);
 
     const deltaSeconds = Math.min((now - lastFrameTime) / 1000, 0.1);
+    const frameMs = Math.max(0, now - lastFrameTime);
+    emaFrameMs += (frameMs - emaFrameMs) * 0.12;
     lastFrameTime = now;
 
     if (handController) {
@@ -889,6 +1109,16 @@ function renderLoop(now) {
     }
 
     const handsDetected = Boolean(handController?.isHandDetected?.());
+    const isHandMovingCamera = handsDetected && (
+        activeHandState === "rotating" ||
+        activeHandState === "panning" ||
+        activeHandState === "zooming"
+    );
+    if (isUserInteracting || isHandMovingCamera) {
+        pauseAsciiForInteraction();
+    } else {
+        scheduleAsciiResumeAfterInteraction();
+    }
     const isModelView = (ui?.getMode?.() || "model") === "model";
     const idleEnabled = idleSeconds > 0;
     const idleEligible = !handsDetected && !isUserInteracting && !isLoadingModel && !isDraggingFile &&
@@ -927,7 +1157,78 @@ function renderLoop(now) {
         }
     }
     cameraControls?.update(deltaSeconds);
-    renderer.render(scene, camera);
+    const isCameraActive = isUserInteracting || isHandMovingCamera || cameraControls?.isTransitioning?.();
+    if (isCameraActive) lastInteractionTime = now;
+    const fullDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const isHeavyModel = activeModelTriangleCount >= 500_000;
+    const interactionRecent = isCameraActive || now - lastInteractionTime < DPR_INTERACTION_GRACE_MS;
+    let nextDpr = fullDpr;
+    const isVeryHeavyModel = activeModelTriangleCount >= 2_000_000;
+    if (isVeryHeavyModel && isCameraActive) {
+        nextDpr = Math.min(fullDpr, emaFrameMs > 24 ? 0.75 : 1.0);
+        heavyModelRestTimer = 0;
+    } else if (isVeryHeavyModel && currentPixelRatio < fullDpr) {
+        if (!heavyModelRestTimer) heavyModelRestTimer = now;
+        if (now - heavyModelRestTimer >= 280) {
+            nextDpr = fullDpr;
+            sceneDirty = true;
+            heavyModelRestTimer = 0;
+        } else {
+            nextDpr = currentPixelRatio;
+        }
+    } else if (isHeavyModel && interactionRecent) {
+        if (emaFrameMs > 28) nextDpr = Math.min(fullDpr, 0.75);
+        else if (emaFrameMs > 20) nextDpr = Math.min(fullDpr, 1.0);
+    }
+    if (Math.abs(nextDpr - currentPixelRatio) > 0.001 &&
+        (nextDpr > currentPixelRatio || now - lastDprChangeTime >= DPR_DOWN_COOLDOWN_MS)) {
+        currentPixelRatio = nextDpr;
+        renderer.setPixelRatio(nextDpr);
+        lastDprChangeTime = now;
+        sceneDirty = true;
+        settledFrames = 0;
+    }
+    if (isModelView && renderer && scene && camera) {
+        const position = camera.position;
+        const quaternion = camera.quaternion;
+        const target = cameraControls.controls.target;
+        const cameraMoved = Math.abs(position.x - lastRenderedPositionX) > 1e-6 ||
+            Math.abs(position.y - lastRenderedPositionY) > 1e-6 ||
+            Math.abs(position.z - lastRenderedPositionZ) > 1e-6 ||
+            Math.abs(quaternion.x - lastRenderedQuaternionX) > 1e-6 ||
+            Math.abs(quaternion.y - lastRenderedQuaternionY) > 1e-6 ||
+            Math.abs(quaternion.z - lastRenderedQuaternionZ) > 1e-6 ||
+            Math.abs(quaternion.w - lastRenderedQuaternionW) > 1e-6 ||
+            Math.abs(target.x - lastRenderedTargetX) > 1e-6 ||
+            Math.abs(target.y - lastRenderedTargetY) > 1e-6 ||
+            Math.abs(target.z - lastRenderedTargetZ) > 1e-6 ||
+            camera.near !== lastRenderedNear || camera.far !== lastRenderedFar;
+        const needsActiveRender = sceneDirty || cameraMoved || isCameraActive || cameraControls.controls.autoRotate;
+        const shouldRender = needsActiveRender || settledFrames < 2;
+        if (shouldRender) {
+            renderer.render(scene, camera);
+            lastRenderedPositionX = position.x;
+            lastRenderedPositionY = position.y;
+            lastRenderedPositionZ = position.z;
+            lastRenderedQuaternionX = quaternion.x;
+            lastRenderedQuaternionY = quaternion.y;
+            lastRenderedQuaternionZ = quaternion.z;
+            lastRenderedQuaternionW = quaternion.w;
+            lastRenderedTargetX = target.x;
+            lastRenderedTargetY = target.y;
+            lastRenderedTargetZ = target.z;
+            lastRenderedNear = camera.near;
+            lastRenderedFar = camera.far;
+            if (needsActiveRender) {
+                sceneDirty = false;
+                settledFrames = 0;
+            } else {
+                settledFrames++;
+            }
+        }
+    } else {
+        settledFrames = 0;
+    }
 
     if (isDebugMode) {
         updateFps(now);
@@ -949,11 +1250,16 @@ async function init() {
     const height = container.clientHeight || window.innerHeight;
 
     scene = new THREE.Scene();
+    modelContainer = new THREE.Group();
+    modelContainer.name = "ActiveModelContainer";
+    scene.add(modelContainer);
     scene.background = null; // Transparente para permitir visualizar el fondo ASCII
 
     setupLights(scene);
 
     const dpr = window.devicePixelRatio || 1;
+    currentPixelRatio = Math.min(dpr, 1.5);
+    lastDprChangeTime = performance.now();
     camera = createCamera(width / height);
 
     renderer = new THREE.WebGLRenderer({
@@ -961,19 +1267,20 @@ async function init() {
         antialias: dpr <= 1,
         alpha: true
     });
-    renderer.setPixelRatio(Math.min(dpr, 1.5));
+    renderer.setPixelRatio(currentPixelRatio);
     renderer.setSize(width, height);
     renderer.setClearColor(0x000000, 0);
     renderer.shadowMap.enabled = false;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
-    // Inicializar el fondo ASCII sutil detrÃ¡s del canvas WebGL
+    // Inicializar el fondo ASCII sutil detrás del canvas WebGL
     asciiBg = createAsciiBackground(container);
 
     cameraControls = createCameraControls(camera, renderer.domElement);
+    cameraControls.setSensitivity(sensitivity);
 
-    // Eventos start/end de OrbitControls + entradas de mouse/teclado/tÃ¡ctil detienen autorrotaciÃ³n al instante
+    // Eventos start/end de OrbitControls + entradas de mouse/teclado/táctil detienen autorrotación al instante
     const controls = cameraControls.controls;
     controls.addEventListener("start", () => {
         isUserInteracting = true;
@@ -985,7 +1292,10 @@ async function init() {
     });
 
     container.addEventListener("pointerdown", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
-    container.addEventListener("wheel", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
+    container.addEventListener("wheel", () => {
+        stopIdleAutoRotateAndResetTimer();
+        pauseAsciiForInteraction();
+    }, { passive: true });
     container.addEventListener("touchstart", () => stopIdleAutoRotateAndResetTimer(), { passive: true });
     window.addEventListener("keydown", () => {
         if ((ui?.getMode?.() || "model") === "model") {
@@ -993,9 +1303,11 @@ async function init() {
         }
     });
 
-    // Pausa del render y del fondo ASCII cuando la pestaÃ±a estÃ¡ oculta
+    // Pausa del render y del fondo ASCII cuando la pestaña está oculta
     document.addEventListener("visibilitychange", () => {
         isPageVisible = !document.hidden;
+        clearAsciiResumeTimer();
+        isAsciiPausedForInteraction = false;
         if (isPageVisible) {
             if (ui?.getMode?.() === "model") {
                 asciiBg?.resume?.();
@@ -1018,7 +1330,7 @@ async function init() {
     // Sembrar respaldo inicial y cablear UI de inmediato (0 ms) sin bloquear por red
     initUIIntegration([], "speckle-centro");
 
-    // Exponer objeto de depuraciÃ³n desde el inicio para inspecciÃ³n y pruebas
+    // Exponer objeto de depuración desde el inicio para inspección y pruebas
     window.__APP_3D__ = {
         scene,
         camera,
@@ -1043,6 +1355,11 @@ async function init() {
         isAutoRotating: () => Boolean(cameraControls?.controls?.autoRotate),
         getIdleSeconds: () => idleSeconds,
         setIdleSeconds,
+        getSensitivity: () => ({ ...sensitivity }),
+        setSensitivity,
+        getCameraDevices: () => handController?.getVideoDevices?.() || Promise.resolve([]),
+        getSelectedCameraDeviceId: () => selectedCameraDeviceId,
+        setCameraDeviceId: handleSelectCameraDevice,
         onGesture: handleGesture,
         handleGesture
     };
@@ -1060,5 +1377,5 @@ async function init() {
 }
 
 init().catch((err) => {
-    console.error("Error crÃ­tico al inicializar la aplicaciÃ³n:", err);
+    console.error("Error crítico al inicializar la aplicación:", err);
 });

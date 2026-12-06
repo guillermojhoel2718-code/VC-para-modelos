@@ -93,6 +93,8 @@ export function createHandOverlay(canvas, video) {
     }
 
     const ctx = canvas.getContext("2d");
+    let cachedCssMirrored = isCanvasCssMirrored(canvas);
+    let hasDrawnContent = false;
 
     function resize() {
         if (!canvas || !video) return;
@@ -102,11 +104,13 @@ export function createHandOverlay(canvas, video) {
             canvas.width = width;
             canvas.height = height;
         }
+        cachedCssMirrored = isCanvasCssMirrored(canvas);
     }
 
     function clear() {
         if (!ctx || !canvas) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
+        hasDrawnContent = false;
     }
 
     function drawBadge(text, badgeX, badgeY, mode, cssMirrored, theme) {
@@ -165,15 +169,17 @@ export function createHandOverlay(canvas, video) {
      */
     function draw({ hands = [], mode = "no-hand", pinchRatio = 1.0 } = {}) {
         if (!ctx || !canvas) return;
+        if (!Array.isArray(hands) || hands.length === 0) {
+            clear();
+            return;
+        }
         clear();
-
-        if (!Array.isArray(hands) || hands.length === 0) return;
 
         const width = canvas.width;
         const height = canvas.height;
         if (!width || !height) return;
 
-        const cssMirrored = isCanvasCssMirrored(canvas);
+        const cssMirrored = cachedCssMirrored;
         const gestureText = GESTURE_LABELS[mode] || null;
 
         // El resaltado de pellizco pulgar-índice solo aplica en modo carrusel (pinch-tap)
@@ -262,47 +268,37 @@ export function createHandOverlay(canvas, video) {
                 ctx.restore();
             }
 
+            const jointGroups = new Map();
             points.forEach((pt, idx) => {
                 const isThumbOrIndexTip = idx === 4 || idx === 8;
                 const isThumbOrIndex = idx >= 1 && idx <= 8;
                 const isJointRoot = idx === 0 || idx === 9 || idx === 13 || idx === 17;
-
-                ctx.save();
-                ctx.beginPath();
-
                 if (isThumbOrIndexTip && carouselPinchFactor > 0.1) {
                     const tipRadius = 4.5 + 2.5 * carouselPinchFactor;
-                    ctx.arc(pt.x, pt.y, tipRadius, 0, Math.PI * 2);
                     const tipAlpha = (0.45 + 0.55 * carouselPinchFactor).toFixed(2);
-                    ctx.fillStyle = `rgba(229, 135, 27, ${tipAlpha})`;
-                    ctx.fill();
-
-                    ctx.beginPath();
-                    ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
-                    ctx.fillStyle = "#fff6eb";
-                    ctx.fill();
+                    const key = `pinch:${tipAlpha}`;
+                    if (!jointGroups.has(key)) jointGroups.set(key, { color: `rgba(229, 135, 27, ${tipAlpha})`, circles: [] });
+                    jointGroups.get(key).circles.push([pt, tipRadius, pt, 2.2, "#fff6eb"]);
                 } else if (isThumbOrIndex) {
-                    ctx.arc(pt.x, pt.y, 3.3, 0, Math.PI * 2);
-                    ctx.fillStyle = "#38a2cb";
-                    ctx.fill();
-
-                    ctx.beginPath();
-                    ctx.arc(pt.x, pt.y, 1.7, 0, Math.PI * 2);
-                    ctx.fillStyle = "#eaf6fc";
-                    ctx.fill();
+                    if (!jointGroups.has("tips")) jointGroups.set("tips", { color: "#38a2cb", core: "#eaf6fc", circles: [] });
+                    jointGroups.get("tips").circles.push([pt, 3.3, pt, 1.7]);
                 } else {
                     const radius = isJointRoot ? 3.5 : 2.5;
-                    ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-                    ctx.fillStyle = theme.joint;
-                    ctx.fill();
-
-                    ctx.beginPath();
-                    ctx.arc(pt.x, pt.y, radius * 0.45, 0, Math.PI * 2);
-                    ctx.fillStyle = theme.jointCore;
-                    ctx.fill();
+                    const key = `joints:${theme.joint}`;
+                    if (!jointGroups.has(key)) jointGroups.set(key, { color: theme.joint, core: theme.jointCore, circles: [] });
+                    jointGroups.get(key).circles.push([pt, radius, pt, radius * 0.45]);
                 }
-                ctx.restore();
             });
+            for (const group of jointGroups.values()) {
+                ctx.beginPath();
+                for (const [outer, radius] of group.circles) ctx.moveTo(outer.x + radius, outer.y), ctx.arc(outer.x, outer.y, radius, 0, Math.PI * 2);
+                ctx.fillStyle = group.color;
+                ctx.fill();
+                ctx.beginPath();
+                for (const [, , inner, radius] of group.circles) ctx.moveTo(inner.x + radius, inner.y), ctx.arc(inner.x, inner.y, radius, 0, Math.PI * 2);
+                ctx.fillStyle = group.core || "#eaf6fc";
+                ctx.fill();
+            }
         });
 
         // 2. Línea conectora naranja (#e5871b) entre centros de palma en zoom a dos manos
@@ -363,6 +359,7 @@ export function createHandOverlay(canvas, video) {
                 drawBadge(gestureText, badgeX, badgeY, mode, cssMirrored, first.theme);
             }
         }
+        hasDrawnContent = true;
     }
 
     function dispose() {

@@ -436,3 +436,74 @@
 
 - Comprobaciones de dos punos para zoom, dos palmas para pausa/reanclaje en 3D y detalle, overlay gris punteado y coma/punto decimal en el tiempo de inactividad.
 - Ocho suites (`app/tests/*.test.mjs`), `npm run build` y `node tools/check-offline.mjs`: OK.
+
+
+## 2026-12-05 — Integración de sensibilidad y optimización 60 FPS (AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Pruebas unitarias (9 suites) | `node tests/sensitivity.test.mjs`, `gesture-state.test.mjs`, `hand-overlay.test.mjs`, `idle-recenter.test.mjs`, `model-registry.test.mjs`, `model-upload.test.mjs`, `smoke-assets.test.mjs`, `speckle-loader.test.mjs`, `zoom-depth.test.mjs` | OK | Todas las 9 suites pasaron sin errores |
+| Compilación de producción | `npm run build` | OK | Vite v8.4.0, 77 módulos compilados en 1.90 s |
+| Verificación offline | `node tools/check-offline.mjs` | OK | 0 referencias a CDNs externos en `dist/` |
+| Paquete portable | `npm run build:portable` | OK | `sync-content`, Vite build (626 ms), copia a `portable/app/`, `serve.mjs`, `iniciar.bat` y `LEEME.txt` |
+| Navegador Dev: Complejo y Sensibilidad | `preview_open` + `preview_click` + `preview_evaluate` (`Promise.race` <= 5 s) en Vite temporal (`:5179`) | OK | Modelo Complejo cargado (`Copia empaquetada · Versión 09dfdddeab`); `#sensitivity-toggle` abre `#sensitivity-panel`; sliders (`1.8` / `2.0` / `1.5`) actualizan `window.__APP_3D__.getSensitivity()`, `controls.rotateSpeed` (`1.125`), `panSpeed` (`1.7`), `zoomSpeed` (`1.98`) y `localStorage["sanluis.sensitivity"]`; `#sensitivity-reset` restaura `1.0×` y velocidades base (`0.75` / `0.85` / `1.1`) |
+
+## 2026-12-05 — Integración final, limpieza de GLB obsoleto y verificación real de ambos modelos Speckle (AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Pruebas unitarias (9 suites) | `node tests/sensitivity.test.mjs`, `gesture-state.test.mjs`, `hand-overlay.test.mjs`, `idle-recenter.test.mjs`, `model-registry.test.mjs`, `model-upload.test.mjs`, `smoke-assets.test.mjs`, `speckle-loader.test.mjs`, `zoom-depth.test.mjs` | OK | Todas las 9 suites pasaron; `smoke-assets.test.mjs` verifica `369e4cd059.glb`/`.json`, `aff8a2f91c.glb`/`.json` y ausencia de `b94f356e70.*` |
+| Compilación de producción | `npm run build` | OK | Vite v8.4.0, 77 módulos compilados en 618 ms hacia `app/dist/` |
+| Verificación offline | `node tools/check-offline.mjs` | OK | 0 referencias a CDNs externos en `dist/` |
+| Paquete portable | `npm run build:portable` | OK | `portable/app/models/speckle/` contiene `369e4cd059.glb` (12,671,184 B), `369e4cd059.json`, `aff8a2f91c.glb` (4,984,596 B) y `aff8a2f91c.json` (sin `b94f356e70.glb`) |
+| Servidor portable HTTP 200/206 | `HEAD` y `Range: bytes=0-1023` contra `portable/serve.mjs` (`127.0.0.1:5183`) | OK | `369e4cd059.glb` y `aff8a2f91c.glb` devuelven `200 model/gltf-binary` y `206` con `Content-Range` correcto (1024 bytes) |
+| Navegador Portable: Complejo (`369e4cd059.glb`) | `preview_open` (`http://127.0.0.1:5183/?debug=1`) + `preview_evaluate` (`Promise.race` <= 5 s) + `preview_snapshot` | OK | Estado `#speckle-status`: `Copia empaquetada · Versión e35a73b0ae · Actualizada: 5/12/2026, 3:18:14 a.m.`; `renderer.info.render.calls = 199`, `triangles = 2473866`, `DPR = 1.08`; 0 errores en consola |
+| Navegador Portable: Edificio Educación (`aff8a2f91c.glb`) | `preview_click` (`#tab-speckle-2`) + `preview_evaluate` (`Promise.race` <= 5 s) + `preview_snapshot` | OK | Carga sin error `"No se encontraron mallas 3D"`; `#speckle-status`: `Copia empaquetada · Versión 45fb783d7d · Actualizada: 5/12/2026, 3:28:28 a.m.`; `renderer.info.render.calls = 131`, `triangles = 1719811`, `DPR = 1.08`; 0 errores en consola |
+| Navegador Portable: Panel `#sensitivity-toggle` | `preview_click` + `preview_evaluate` (`Promise.race` <= 5 s) | OK | Abre y cierra `#sensitivity-panel` limpiamente (`aria-expanded="true"`, `hidden: false`) sobre Edificio Educación |
+
+---
+
+## 2026-12-05 — Verificación integral tras regeneración de GLB, `ActiveModelContainer` y fallback de cámara (AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Limpieza de procesos residuales | `Get-NetTCPConnection -LocalPort 5184` + `Win32_Process` (`edge-qa-3afa`) | OK | Sin procesos residuales en puerto `5184` ni instancias `msedge --headless` |
+| Pruebas unitarias (9 suites) | `sensitivity`, `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código `0` en las 9 suites |
+| Compilación y verificación offline | `npm run build` + `node tools/check-offline.mjs` | OK | Vite v8.4.0 (`77` módulos en `512 ms`); `0` referencias CDN no permitidas en `dist/` |
+| Paquete portable y pesos GLB | `npm run build:portable` | OK | `portable/app/models/speckle/369e4cd059.glb` = `22,507,976` B (`21.47 MiB`); `aff8a2f91c.glb` = `4,387,548` B (`4.18 MiB`) |
+| Navegador Portable: Complejo (`369e4cd059.glb`) | `preview_open` (`http://127.0.0.1:5185/?debug=1`) + `preview_evaluate` (`Promise.race` <= 5 s) + `preview_snapshot` | OK | `ActiveModelContainer.children.length = 1`, `624` mallas, `Box3`: `[-7.4941, 0, -8]..[7.4941, 1.5019, 8]` (`size.y = 1.5019 < 3`), `0` submallas fuera de límites, `3.1%` píxeles WebGL no vacíos (`864×462`), `#speckle-status`: `Copia empaquetada · Versión e35a73b0ae · Actualizada: 5/12/2026, 3:18:14 a.m.`, `0` errores en consola |
+| Navegador Portable: Edificio Educación (`aff8a2f91c.glb`) | `preview_click` (`#tab-speckle-2`) + `preview_evaluate` (`Promise.race` <= 5 s) + `preview_snapshot` | OK | `ActiveModelContainer.children.length = 1`, `331` mallas, `Box3`: `[-5.4664, 0, -8]..[5.4664, 2.3732, 8]` (`size.y = 2.3732 < 4`), `0` submallas fuera de límites, `2.16%` píxeles WebGL no vacíos (`864×462`), `#speckle-status`: `Copia empaquetada · Versión 45fb783d7d · Actualizada: 5/12/2026, 3:28:28 a.m.` (sin error `"No se encontraron mallas 3D"`), `FPS: 52 · DC: 360 · Tris: 2.6M · DPR: 1.08`, `0` errores en consola |
+| Alternancia de pestañas y `#sensitivity-toggle` | `preview_click` (`#tab-speckle-1` + `#sensitivity-toggle`) + `preview_evaluate` (`Promise.race` <= 5 s) | OK | Al volver a Complejo `ActiveModelContainer.children.length = 1` (`624` mallas, `0` modelos sobrepuestos); `#sensitivity-panel` abre (`hidden: false`, `display: block`, `aria-expanded: "true"`) y cierra correctamente; servidor temporal en `:5185` detenido |
+
+---
+
+## 2026-12-05 — Integración y verificación del selector de cámara (T-70, AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Pruebas unitarias (10 suites) | `camera-devices` (6/6), `sensitivity`, `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código `0` en las 10 suites (`camera-devices.test.mjs` valida prioridad física sobre cámaras virtuales, `setDeviceId` en vivo y falla en español) |
+| Compilación y verificación offline | `npm run build` + `node tools/check-offline.mjs` + `npm run build:portable` | OK | Vite v8.4.0 (`77` módulos en `595 ms`); `0` referencias CDN no permitidas en `dist/`; `portable/` regenerado |
+| Navegador Portable: Selector de cámara y modelos | `portable/serve.mjs` (`127.0.0.1:5186`) + `preview_open` + `preview_evaluate` (`Promise.race` <= 5 s) + `preview_click` (`#tab-speckle-2`) + `preview_snapshot` | OK | `#camera-device-select` y `#refresh-cameras` visibles dentro de `.camera-panel` sin desbordes; `setCameraDevices` puebla 3 opciones; selección de `"usb-webcam-2"` persiste en `localStorage["sanluis.cameraDeviceId"]` y actualiza `handController.getSelectedDeviceId()`; selección de `""` limpia `localStorage`; `ActiveModelContainer.children.length === 1` en Complejo y Edificio Educación (`60 FPS`, `0` errores en consola); servidor detenido |
+
+---
+
+## 2026-12-05 — Optimización de rendimiento y verificación integral en navegador (T-71/T-72/T-73, AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Regeneración GLB (`ratio: 0.0`, `error: 0.004`, `lockBorder: true`) | `npm run sync-speckle -- --force` + verificación Node (`GLTFLoader + MeshoptDecoder`) | OK | `369e4cd059.glb`: `23.26 MiB`, `444` mallas (`138` `InstancedMesh`, `6028` instancias), `10,465,910` tris (antes `10.95M` / `624` DC), `boxSize = [14.9883, 1.5023, 16]`, `outliers = 0`. `aff8a2f91c.glb`: `5.48 MiB`, `225` mallas (`81` `InstancedMesh`, `8428` instancias), `2,247,225` tris (antes `2.55M` / `331` DC), `boxSize = [10.9328, 2.3732, 16]`, `outliers = 0` |
+| Pruebas unitarias (10 suites) | `camera-devices` (6/6), `sensitivity`, `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código `0` en las 10 suites |
+| Compilación, offline y portable | `npm run build` + `node tools/check-offline.mjs` + `npm run build:portable` | OK | Vite v8.4.0 (`77` módulos en `545 ms`); `0` referencias CDN no permitidas en `dist/`; `portable/` regenerado |
+| Navegador Portable: Complejo (`369e4cd059.glb`) | `portable/serve.mjs` (`127.0.0.1:5187/?debug=1`) + `preview_open` + `preview_evaluate` (`Promise.race` <= 5 s) | OK | `ActiveModelContainer.children.length = 1`, `444` mallas, `324` `MeshLambertMaterial` (`0` `MeshStandardMaterial` sin texturas), `Box3` `size = [14.9883, 1.5023, 16]` (`size.y < 3`, `0` outliers), `FPS: 60 (16.7 ms) · DC: 484 · Tris: 10.6M · DPR: 1.00`; `#camera-device-select`, `#refresh-cameras` y `#sensitivity-toggle` operativos con `0` errores |
+| Navegador Portable: Edificio Educación (`aff8a2f91c.glb`) | `preview_click` (`#tab-speckle-2`) + `preview_evaluate` (`Promise.race` <= 5 s) | OK | `ActiveModelContainer.children.length = 1`, `225` mallas, `162` `MeshLambertMaterial` (`0` `MeshStandardMaterial` sin texturas), `Box3` `size = [10.9328, 2.8333, 16]` (`size.y < 4`, `0` outliers), `FPS: 60 (16.7 ms) · DC: 248 · Tris: 2.3M · DPR: 1.00`, `4` opciones en `#camera-device-select`; servidor temporal detenido |
+
+---
+
+## 2026-12-05 — Corrección de modo `IDLE` y espera de 280 ms de DPR en `app/src/main.js` (T-75, AG-02)
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Sintaxis `main.js` | `node --check src/main.js` | OK | Código `0` tras corregir `needsActiveRender`/`settledFrames` y `nextDpr = currentPixelRatio` en la ventana `< 280 ms` |
+| Pruebas unitarias (10 suites) | `camera-devices` (6/6), `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `sensitivity`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código `0` en las 10 suites |
+| Compilación, offline y portable | `npm run build` + `node tools/check-offline.mjs` + `npm run build:portable` | OK | Vite v8.4.0 (`77` módulos en `615 ms`); `0` referencias CDN en `dist/`; `portable/` regenerado |
+| Navegador Portable (`portable/serve.mjs`, `:5188`) | `preview_open` (`http://127.0.0.1:5188/?debug=1`) + `preview_snapshot` + `preview_evaluate` (`Promise.race` <= 4.5 s) | PARCIAL | `Complejo` (`369e4cd059.glb`, `ActiveModelContainer.children.length = 1`) cargado con `0` errores en consola, `setIdleSeconds(0)` ejecutado y `frameDelta500ms === 0` (`f1: 0, f2: 0`, `dpr: 1`); sin embargo, el panel de Deska reportó `document.hidden === true` (`visibilityState: "hidden"`, `rafCount: 0`), por lo que Chromium pausó `requestAnimationFrame` y `#debug-fps` permaneció en `"FPS: --"` sin poder observar en vivo la transición `IDLE` ↔ `camera.position.x += 0.2`; servidor detenido |

@@ -1,9 +1,10 @@
 # CLAUDE.md — Web de presentación del Centro Comunitario San Luis
 
-## Estado actual (actualizado 2026-12-03)
+## Estado actual (actualizado 2026-12-05)
 
 - **Qué funciona:**
-  - Visor 3D con cuatro pestañas: **Complejo** (Speckle, entrada 1 de `app/public/models/speckle.json` con copia empaquetada `app/public/models/speckle/b94f356e70.glb` de 16.51 MiB, IndexedDB stale-while-revalidate y botón *Buscar actualización*), **Modelo 2** (Speckle, entrada 2 de `speckle.json`; si `url` está vacía muestra *"Vínculo de Speckle no configurado — edite app/public/models/speckle.json"*), **Subir modelo** (FBX/GLB/GLTF manual de respaldo; botón *Cargar FBX manual* desde Speckle en caso de error) y **Planos y documentos** (carrusel combinado de 14 elementos con visor de planos/PDF mediante `pdfjs-dist` local, zoom 1×–8×, rueda y arrastre). Cada pestaña Speckle incluye una caja editable para pegar/cambiar el vínculo al vuelo (validado con `parseSpeckleUrl`, persistente en `localStorage` bajo `sanluis.speckle.url.<key>` con prioridad sobre `speckle.json`, y botón *Restablecer*).
+  - Visor 3D con cuatro pestañas: **Complejo** (Speckle, entrada 1 de `app/public/models/speckle.json` -> `369e4cd059` con copia empaquetada `app/public/models/speckle/369e4cd059.glb` de 23.26 MiB, IndexedDB `IDB_VERSION = 2` stale-while-revalidate y botón *Buscar actualización*), **Edificio Educación** (Speckle, entrada 2 de `speckle.json` -> `aff8a2f91c` con copia empaquetada `app/public/models/speckle/aff8a2f91c.glb` de 5.48 MiB y decodificación SGEO compatible con unidades `6 = ft`), **Subir modelo** (FBX/GLB/GLTF manual de respaldo; botón *Cargar FBX manual* desde Speckle en caso de error) y **Planos y documentos** (carrusel combinado de 14 elementos con visor de planos/PDF mediante `pdfjs-dist` local, zoom 1×–8×, rueda y arrastre). Cada pestaña Speckle incluye una caja editable para pegar/cambiar el vínculo al vuelo (validado con `parseSpeckleUrl`, persistente en `localStorage` bajo `sanluis.speckle.url.<key>` con prioridad sobre `speckle.json` y `embedToken` protegido, y botón *Restablecer*).
+  - Rendimiento y controles de cámara: sliders de sensibilidad independientes (`#sensitivity-toggle`, `sanluis.sensitivity`) para rotación, desplazamiento y zoom (mouse y gestos), materiales sólidos sin texturas convertidos a `MeshLambertMaterial`/`MeshPhongMaterial` (`INSTANCE_MERGE_THRESHOLD = 16` en `speckle-loader.js`), raycast de zoom limitado a 6 mallas pequeñas precalculadas con `Box3`, captura `320×240` ideal (máx `640×480` a 30 fps) para MediaPipe, caché de `cssMirrored` y batch de articulaciones en `hand-overlay.js`, render WebGL bajo demanda en reposo (`settledFrames`) con DPR adaptativo con histéresis en `main.js`, pausa automática del render WebGL fuera del visor 3D y barra de métricas `FPS / DC / Tris / DPR` con `?debug=1`.
   - Se retiró la pestaña *Modelo* y los GLB/FBX de ejemplo anteriores se movieron a `app/legacy-models/`.
   - Gestos 3D: mano abierta + mover = rotar; puño cerrado + mover = desplazar (curvatura de 4 dedos, pulgar ignorado, histéresis de 3 frames); dos puños cerrados separándose/juntándose = zoom por movimiento hacia el punto medio con distancia medida desde landmarks estables de muñeca/base de palma, sin pan a dos manos; dos palmas abiertas = pausa de zoom (estado "zoom-paused", overlay gris punteado "Zoom en pausa") y reanclaje sin saltos al volver a cerrar ambos puños.
   - Carrusel y modo detalle: swipe recalibrado en carrusel (1 evento = 1 tarjeta, cooldown de 600 ms); modo `"detail"` en `hand-controls.js` que emite `detail-pan`, `detail-zoom` y `detail-close` hacia el visor de imágenes/PDF.
@@ -18,7 +19,7 @@
 
 - **AG-02 (Ingeniero de interacción, interfaz y portabilidad):**
   - `app/vite.config.js` (`base: "./"`, `resolve: { dedupe: ["three"] }`)
-  - `app/src/main.js` (escena, integración de pestañas Speckle, carga de sesión, `idleRecenterTimer` y autorrotación)
+  - `app/src/main.js` (escena, contenedor único `ActiveModelContainer`, integración de pestañas Speckle, liberación de cámara en `pagehide`/`beforeunload`, carga de sesión, `idleRecenterTimer` y autorrotación)
   - `app/src/ui.js` (cuatro pestañas: Complejo, Modelo 2, Subir modelo y Planos y documentos; visor PDF con `pdfjs-dist` local, zoom 1×–8×, estado Speckle y guía)
   - `app/src/ascii-fx.js` (efectos ASCII: fondo ondulante, muestreo de logo, decodificación de texto y barra de terminal)
   - `app/src/carousel.js` (carrusel 3D cilíndrico para planos y documentos)
@@ -31,31 +32,31 @@
   - `app/tests/smoke-assets.test.mjs`, `app/tests/idle-recenter.test.mjs`
 - **AG-01 (Ingeniero 3D, visión y assets):**
   - `app/src/model-loader.js` (carga local `loadModelFromFile` y respaldo)
-  - `app/src/speckle-loader.js` (Parquet/SGEO de Speckle, grupos instanciados/fusionados, IndexedDB y GLB local Meshopt)
+  - `app/src/speckle-loader.js` (Parquet/SGEO de Speckle sin `bakeSmallInstancedMeshes`, grupos instanciados/fusionados, IndexedDB `IDB_VERSION = 2` y GLB local Meshopt)
   - `app/tools/sync-speckle.mjs` (sincronización multi-modelo desde `app/public/models/speckle.json` hacia `models/speckle/<modelId>.glb` y `<modelId>.json`; `--compress-only` optimiza copia local)
   - `app/public/models/speckle.json` y `app/public/models/speckle/` (registro de pestañas Speckle y respaldos GLB Meshopt; archivos >50 MB ignorados por Git, incluidos en portable)
   - `app/legacy-models/` (modelos FBX/GLB de ejemplo archivados fuera de `public/`)
-  - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, modos `model`/`carousel`/`detail`, embrague de zoom con `zoom-paused` y zoom por Raycaster hacia el punto medio)
+  - `app/src/hand-controls.js` (controlador MediaPipe `numHands: 2` a 25 ms, selector de cámara con prioridad automática a webcams físicas sobre Enlace Móvil/cámaras virtuales, cambio en vivo sin recrear `HandLandmarker`, fallback multi-dispositivo `videoinput` ante `NotReadableError`/`Could not start video source`, modos `model`/`carousel`/`detail`, embrague de zoom con `zoom-paused` y zoom por Raycaster hacia el punto medio)
   - `app/src/gesture-state.js` (máquina de estados de gestos a 1 y 2 manos, embrague de zoom, swipe recalibrado 600 ms, modo `detail`, filtro One Euro, gracia 300 ms, reentrada sin saltos y protección NaN)
   - `app/src/hand-overlay.js` (renderizado 2D de 1 o 2 manos y línea naranja entre palmas en zoom)
   - `app/tools/setup-assets.mjs` (descarga de modelos/WASM de MediaPipe)
   - `app/tools/convert-models.mjs` (pipeline FBX -> GLB Meshopt, soporte `--only <key>`)
   - `app/tools/verify-originals.mjs` (hashes SHA-256 de FBX originales)
   - `app/tools/sync-content.mjs` (sincronización de planos/documentos y detección >50 MB)
-  - `app/tests/gesture-state.test.mjs`, `app/tests/hand-overlay.test.mjs`, `app/tests/model-registry.test.mjs`, `app/tests/model-upload.test.mjs`, `app/tests/speckle-loader.test.mjs`, `app/tests/zoom-depth.test.mjs`
+  - `app/tests/camera-devices.test.mjs`, `app/tests/gesture-state.test.mjs`, `app/tests/hand-overlay.test.mjs`, `app/tests/model-registry.test.mjs`, `app/tests/model-upload.test.mjs`, `app/tests/speckle-loader.test.mjs`, `app/tests/zoom-depth.test.mjs`
 - **CX-01 y CX-02:** Solo intervienen cuando el orquestador `CL-01` lo indique explícitamente.
 - **Orquestación:** El orquestador `CL-01` (Claude) solo planifica y delega; Antigravity tiene prioridad para tareas complejas y de red; Codex solo hace lo necesario (no tiene red). *Nota: La cuenta "Antigravity agotó la cuota de Gemini el 2026-12-01 y "Antigravity 2" tiene la sesión vencida.*
 
 ### Contratos de API entre módulos
 
-- `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture })`:
-  - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), dispose() }`.
+- `createHandController({ video, camera, controls, onStatus, overlayCanvas, onGesture, deviceId, onCamerasChange })`:
+  - Retorna: `{ start(), stop(), isRunning(), update(dt), setObject(obj), isHandDetected(), setMode(mode), getMode(), dispatchGesture(g), getVideoDevices(), probeVideoDevices(), getSelectedDeviceId(), getActiveDeviceId(), setDeviceId(nextDeviceId, { restartIfRunning }), dispose() }`.
   - `onStatus`: callback que recibe `{ state, message }` con estados: `"idle" | "loading" | "no-hand" | "rotating" | "panning" | "zooming" | "zoom-paused" | "carousel" | "error"`.
   - `onGesture`: callback que emite `{ type: "swipe", direction: "left" | "right" }`, `{ type: "pinch-tap" }`, `{ type: "detail-pan", dx, dy }`, `{ type: "detail-zoom", factor, centerX, centerY }` y `{ type: "detail-close" }`.
   - `setMode(mode)`: fija `"model"`, `"carousel"` o `"detail"`. En `"carousel"` y `"detail"` no mueve la cámara ni activa autorrotación.
-- `initUI({ models, speckleModels, initialModelKey, onSelectModel, onLoadFile, onLoadSpeckle, onStartCamera, onResetCamera, onReturnToModel, onSectionChange, onDetailChange })`:
+- `initUI({ models, speckleModels, initialModelKey, onSelectModel, onLoadFile, onLoadSpeckle, onStartCamera, onSelectCameraDevice, onRefreshCameras, onResetCamera, onReturnToModel, onSectionChange, onDetailChange })`:
   - `onLoadSpeckle(url, { staleWhileRevalidate, checkUpdate })` carga copia local inmediata y solicita versión reciente en segundo plano; `setSpeckleStatus({ state, source, versionId, updatedAt, message, progress })` actualiza estado/progreso.
-  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setSpeckleStatus(...), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), closeDetail(), panDetail(dx, dy), zoomDetail(factor, cx, cy), isDetailOpen(), getMode() }`.
+  - Retorna: `{ setActiveModel(key), setModels(list, activeKey), getModels(), setLoading(progress), setSpeckleStatus(...), setHandStatus({ state, message }), setCameraActive(bool), setCameraLoading(bool), setCameraDevices(devices, selectedDeviceId, activeDeviceId), setCameraRefreshLoading(loading), showError(msg, opts), clearError(opts), showSection(section), nextCarousel(), prevCarousel(), openCurrentCarousel(), closeDetail(), panDetail(dx, dy), zoomDetail(factor, cx, cy), isDetailOpen(), getMode() }`.
 - `loadSpeckleLocalCopy(url)` carga IndexedDB o el GLB empaquetado sin red; `loadSpeckleModel(url, { onProgress, preferCache, signal, latestVersion })` carga Parquet en vivo con Meshopt para el GLB local y persiste datos serializables en IndexedDB.
 - `app/src/speckle-loader.js`: exports `parseSpeckleUrl`, `argbToColorAndAlpha`, `unitScaleFactor`, `triangulateSpeckleFaces`, `decodeSgeoMesh`, `getLatestSpeckleVersion`, `loadSpeckleLocalCopy`, `loadSpeckleModel` y `disposeSpeckleModel`.
 - `getModelRegistry({ registryUrl, baseUrl, fetchImpl, forceReload })` / `clearModelRegistryCache()`:
@@ -82,6 +83,7 @@ node tools/convert-models.mjs --only <key> # Convierte/actualiza únicamente el 
 npm run build            # Compilación de producción con Vite hacia app/dist/
 npm run build:portable   # Ejecuta sync-content, build y genera el paquete portable/
 node tools/check-offline.mjs      # Verifica 0 dependencias externas o CDNs en dist/
+node tests/camera-devices.test.mjs # Pruebas unitarias de selector de cámara y prioridad física/virtual
 node tests/gesture-state.test.mjs # Pruebas unitarias de gestos (1 y 2 manos), zoom anclado y reentrada
 node tests/hand-overlay.test.mjs  # Pruebas unitarias del overlay de landmarks (1 y 2 manos)
 node tests/idle-recenter.test.mjs # Pruebas unitarias del temporizador de recentrado automático
@@ -131,8 +133,8 @@ La aplicación permite:
 
 | Pestaña / Modelo | Fuente principal | Respaldo local empaquetado |
 |---|---|---|
-| Complejo (`complejo`) | `app/public/models/speckle.json` (Speckle `b94f356e70`) | `app/public/models/speckle/b94f356e70.glb` (16.51 MiB) |
-| Modelo 2 (`speckle-modelo-2`) | `app/public/models/speckle.json` (`url: ""` por configurar) | Pendiente de configurar URL |
+| Complejo (`complejo`) | `app/public/models/speckle.json` (Speckle `369e4cd059`) | `app/public/models/speckle/369e4cd059.glb` (23.26 MiB) |
+| Edificio Educación (`educacion`) | `app/public/models/speckle.json` (Speckle `aff8a2f91c`) | `app/public/models/speckle/aff8a2f91c.glb` (5.48 MiB) |
 | Modelos de ejemplo anteriores | Archivados en `app/legacy-models/` (`complejo/`, `educacion/`) | Solo carga manual en pestaña *Subir modelo* |
 
 No modificar ni renombrar los archivos FBX originales.

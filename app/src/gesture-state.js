@@ -561,8 +561,19 @@ export function applyDeadZone(value, deadZone = GESTURE_SETTINGS.ROTATION_DEAD_Z
  * @param {boolean} [options.mirrored=true] - Reflejo horizontal según webcam espejo
  * @param {"model"|"carousel"} [options.initialMode="model"]
  */
-export function createGestureState({ mirrored = true, initialMode = "model" } = {}) {
+export function createGestureState({ mirrored = true, initialMode = "model", sensitivity = null } = {}) {
     const autoRotateDelaySec = GESTURE_SETTINGS.AUTO_ROTATE_DELAY_MS / 1000;
+    const sensitivityState = { zoom: 1, pan: 1, rotation: 1 };
+    function setSensitivity(next = {}) {
+        for (const key of ["zoom", "pan", "rotation"]) {
+            const raw = next?.[key] ?? 1;
+            const value = Number(typeof raw === "string" ? raw.replace(",", ".") : raw);
+            sensitivityState[key] = Number.isFinite(value) ? Math.max(0.2, Math.min(3, value)) : 1;
+        }
+        return getSensitivity();
+    }
+    function getSensitivity() { return { ...sensitivityState }; }
+    if (sensitivity) setSensitivity(sensitivity);
 
     let controllerMode = ["carousel", "detail"].includes(initialMode) ? initialMode : "model";
     let stateMode = "no-hand";
@@ -1097,8 +1108,10 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
                     if (clutchReanchor || previousFilteredPairDist === null) { pairDistFilter.reset(distance); previousFilteredPairDist = distance; clutchReanchor = false; }
                     else if (hasFreshFrame) {
                         const filtered = pairDistFilter.filter(distance, sampleDt);
-                        const delta = Math.max(-GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, Math.min(GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, filtered - previousFilteredPairDist));
-                        if (Math.abs(delta) > GESTURE_SETTINGS.ZOOM_DEAD_ZONE) gestures.push({ type: "detail-zoom", factor: Math.exp(delta * GESTURE_SETTINGS.ZOOM_SENSITIVITY), centerX: midpoint.x, centerY: midpoint.y });
+                        const rawDelta = Math.max(-GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, Math.min(GESTURE_SETTINGS.CLUTCH_MAX_DELTA_PER_FRAME, filtered - previousFilteredPairDist));
+                        const delta = rawDelta * sensitivityState.zoom;
+                        const exponent = Math.max(-0.35, Math.min(0.35, delta * GESTURE_SETTINGS.ZOOM_SENSITIVITY));
+                        if (Math.abs(delta) > GESTURE_SETTINGS.ZOOM_DEAD_ZONE) gestures.push({ type: "detail-zoom", factor: Math.exp(exponent), centerX: midpoint.x, centerY: midpoint.y });
                         previousFilteredPairDist = filtered;
                     }
                 }
@@ -1109,8 +1122,8 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             }
             twoHandPose = null; twoHandPoseCandidate = null; twoHandPoseFrames = 0; previousFilteredPairDist = null;
             if (hasFreshFrame && pose === "fist" && previousDetailPalm) {
-                const dx = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.x - palm.x) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt));
-                const dy = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.y - palm.y) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt));
+                const dx = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.x - palm.x) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt * sensitivityState.pan));
+                const dy = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.y - palm.y) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt * sensitivityState.pan));
                 if (dx || dy) gestures.push({ type: "detail-pan", dx, dy });
             } else if (hasFreshFrame && pose === "open" && previousDetailPalm && detailCloseCooldown <= 0) {
                 if (palm.y - previousDetailPalm.y >= GESTURE_SETTINGS.DETAIL_CLOSE_MIN_DISPLACEMENT) { gestures.push({ type: "detail-close" }); detailCloseCooldown = GESTURE_SETTINGS.DETAIL_CLOSE_COOLDOWN; }
@@ -1379,10 +1392,11 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             // Separar manos (effectiveDelta > 0) -> zoomFactor < 1 (acercar)
             // Juntar manos (effectiveDelta < 0) -> zoomFactor > 1 (alejar)
             // Manos quietas (effectiveDelta === 0) -> zoomFactor === 1 (zoom detenido)
-            const zoomGain = effectiveDelta < 0
+            const zoomGain = (effectiveDelta < 0
                 ? GESTURE_SETTINGS.ZOOM_SENSITIVITY * GESTURE_SETTINGS.ZOOM_OUT_GAIN
-                : GESTURE_SETTINGS.ZOOM_SENSITIVITY;
-            zoomFactor = effectiveDelta === 0 ? 1 : Math.exp(-effectiveDelta * zoomGain);
+                : GESTURE_SETTINGS.ZOOM_SENSITIVITY) * sensitivityState.zoom;
+            const zoomExponent = Math.max(-0.35, Math.min(0.35, -effectiveDelta * zoomGain));
+            zoomFactor = effectiveDelta === 0 ? 1 : Math.exp(Number.isFinite(zoomExponent) ? zoomExponent : 0);
 
             const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
             const amt = updateAutoRotateRamp(autoRotate, dt);
@@ -1548,11 +1562,11 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
             const distanceScale = Number.isFinite(cameraDistance) && cameraDistance > 0
                 ? Math.max(0.25, Math.min(4, cameraDistance / GESTURE_SETTINGS.PAN_DISTANCE_REFERENCE))
                 : 1;
-            panDeltaX = screenDx === 0 ? 0 : screenDx * GESTURE_SETTINGS.PAN_GAIN * distanceScale * edgeFactor;
-            panDeltaY = screenDy === 0 ? 0 : screenDy * GESTURE_SETTINGS.PAN_GAIN * distanceScale * edgeFactor;
+            panDeltaX = screenDx === 0 ? 0 : screenDx * GESTURE_SETTINGS.PAN_GAIN * sensitivityState.pan * distanceScale * edgeFactor;
+            panDeltaY = screenDy === 0 ? 0 : screenDy * GESTURE_SETTINGS.PAN_GAIN * sensitivityState.pan * distanceScale * edgeFactor;
         } else {
-            rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
-            rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY * edgeFactor;
+            rotationY = dx === 0 ? 0 : -dx * GESTURE_SETTINGS.ROTATION_SENSITIVITY * sensitivityState.rotation * edgeFactor;
+            rotationX = dy === 0 ? 0 : dy * GESTURE_SETTINGS.ROTATION_SENSITIVITY * sensitivityState.rotation * edgeFactor;
         }
 
         const autoRotate = stillHandSeconds >= autoRotateDelaySec - 1e-9;
@@ -1588,6 +1602,8 @@ export function createGestureState({ mirrored = true, initialMode = "model" } = 
 
     return {
         update,
+        setSensitivity,
+        getSensitivity,
         setMode,
         getMode,
         reset,

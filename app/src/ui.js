@@ -64,6 +64,18 @@ export function resolveEffectiveSpeckleUrl(entry, storage = getDefaultStorage())
   const defaultUrl = String(entry?.url || "").trim();
   const storedUrl = entry?.key ? readStoredSpeckleUrl(entry.key, storage) : "";
   if (storedUrl) {
+    if (defaultUrl) {
+      try {
+        const stored = parseSpeckleUrl(storedUrl);
+        const configured = parseSpeckleUrl(defaultUrl);
+        const sameModel = stored.projectId === configured.projectId && stored.modelId === configured.modelId;
+        if (sameModel && !stored.token && configured.token) {
+          return { url: defaultUrl, isCustom: false, defaultUrl };
+        }
+      } catch {
+        // Conserva la URL personalizada si alguna de las dos no se puede comparar.
+      }
+    }
     return { url: storedUrl, isCustom: true, defaultUrl };
   }
   return { url: defaultUrl, isCustom: false, defaultUrl };
@@ -129,6 +141,8 @@ export function initUI({
   onSelectSessionModel = () => {},
   onFileDragStateChange = () => {},
   onStartCamera = () => {},
+  onSelectCameraDevice = () => {},
+  onRefreshCameras = () => {},
   onResetCamera = () => {},
   onReturnToModel = () => {},
   onSectionChange = () => {},
@@ -137,7 +151,9 @@ export function initUI({
   speckleModels = [],
   onLoadManualModel = () => {},
   idleSeconds = IDLE_SECONDS_DEFAULT,
-  onIdleSecondsChange = () => {}
+  onIdleSecondsChange = () => {},
+  sensitivity = { zoom: 1, pan: 1, rotation: 1 },
+  onSensitivityChange = () => {}
 } = {}) {
   // Navegación principal por pestañas (role="tablist")
   const tablist = document.getElementById("main-tablist");
@@ -154,6 +170,20 @@ export function initUI({
   const idleAutoCheckbox = document.getElementById("idle-auto-checkbox");
   const idleSecondsInput = document.getElementById("idle-seconds-input");
   const guideIdleSeconds = document.getElementById("guide-idle-seconds");
+  const sensitivityControl = document.querySelector(".sensitivity-control");
+  const sensitivityToggle = document.getElementById("sensitivity-toggle");
+  const sensitivityPanel = document.getElementById("sensitivity-panel");
+  const sensitivityReset = document.getElementById("sensitivity-reset");
+  const sensitivityInputs = {
+    zoom: document.getElementById("sensitivity-zoom"),
+    pan: document.getElementById("sensitivity-pan"),
+    rotation: document.getElementById("sensitivity-rotation")
+  };
+  const sensitivityValues = {
+    zoom: document.getElementById("sensitivity-zoom-value"),
+    pan: document.getElementById("sensitivity-pan-value"),
+    rotation: document.getElementById("sensitivity-rotation-value")
+  };
 
   // Pestaña "Subir modelo"
   const uploadSection = document.getElementById("upload-section");
@@ -202,6 +232,8 @@ export function initUI({
   const carouselGuideGroup = document.querySelector('[data-guide-group="carousel"]');
   const detailGuideGroup = document.querySelector('[data-guide-group="detail"]');
   const startCameraBtn = document.getElementById("start-camera");
+  const cameraDeviceSelect = document.getElementById("camera-device-select");
+  const refreshCamerasBtn = document.getElementById("refresh-cameras");
   const ruleElements = document.querySelectorAll(".gesture-rule");
 
   // Pantalla de carga ASCII
@@ -733,6 +765,35 @@ export function initUI({
         startCameraBtn.textContent = "Iniciando cámara…";
       }
     }
+  }
+
+  function setCameraDevices(devices = [], selectedDeviceId = "", activeDeviceId = "") {
+    if (!cameraDeviceSelect) return;
+
+    const validDevices = Array.from(devices || []).filter((device) => device?.deviceId);
+    const activeDevice = validDevices.find((device) => device.deviceId === activeDeviceId);
+    const automaticOption = document.createElement("option");
+    automaticOption.value = "";
+    automaticOption.textContent = activeDevice && !selectedDeviceId
+      ? `Auto · ${activeDevice.label || "Cámara activa"}`
+      : "Cámara: Automática";
+
+    cameraDeviceSelect.replaceChildren(automaticOption);
+    for (const device of validDevices) {
+      const option = document.createElement("option");
+      option.value = device.deviceId;
+      const label = device.label || "Cámara";
+      const hasVirtualMarker = /virtual|phone|enlace/i.test(label);
+      option.textContent = device.isVirtual && !hasVirtualMarker ? `${label} (virtual)` : label;
+      cameraDeviceSelect.append(option);
+    }
+
+    const availableIds = new Set(validDevices.map((device) => device.deviceId));
+    cameraDeviceSelect.value = selectedDeviceId && availableIds.has(selectedDeviceId) ? selectedDeviceId : "";
+  }
+
+  function setCameraRefreshLoading(loading) {
+    if (refreshCamerasBtn) refreshCamerasBtn.disabled = Boolean(loading);
   }
 
   function showError(message, { preserveCamera = false } = {}) {
@@ -1516,6 +1577,51 @@ export function initUI({
 
   syncIdleControls(currentIdleSeconds);
 
+  const normalizeSensitivityValue = (value) => {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 1;
+    return Math.round(Math.min(3, Math.max(0.2, number)) * 10) / 10;
+  };
+  let currentSensitivity = { zoom: 1, pan: 1, rotation: 1 };
+
+  function setSensitivity(config = {}, { notify = false } = {}) {
+    for (const key of Object.keys(currentSensitivity)) {
+      const value = normalizeSensitivityValue(config?.[key] ?? currentSensitivity[key]);
+      currentSensitivity[key] = value;
+      if (sensitivityInputs[key]) sensitivityInputs[key].value = String(value);
+      if (sensitivityValues[key]) sensitivityValues[key].textContent = `${value.toFixed(1)}×`;
+    }
+    if (notify) onSensitivityChange({ ...currentSensitivity });
+  }
+
+  function setSensitivityPanelOpen(open) {
+    if (!sensitivityPanel || !sensitivityToggle) return;
+    sensitivityPanel.hidden = !open;
+    sensitivityToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  setSensitivity(sensitivity);
+  for (const [key, input] of Object.entries(sensitivityInputs)) {
+    input?.addEventListener("input", () => {
+      setSensitivity({ [key]: input.value }, { notify: true });
+    });
+  }
+  sensitivityReset?.addEventListener("click", () => {
+    setSensitivity({ zoom: 1, pan: 1, rotation: 1 }, { notify: true });
+  });
+  sensitivityToggle?.addEventListener("click", () => {
+    setSensitivityPanelOpen(sensitivityPanel?.hidden ?? true);
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!sensitivityControl?.contains(event.target)) setSensitivityPanelOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && sensitivityPanel && !sensitivityPanel.hidden) {
+      setSensitivityPanelOpen(false);
+      sensitivityToggle?.focus();
+    }
+  });
+
   idleAutoCheckbox?.addEventListener("change", () => {
     const next = idleAutoCheckbox.checked ? lastEnabledIdleSeconds : 0;
     const applied = onIdleSecondsChange(next);
@@ -1550,6 +1656,13 @@ export function initUI({
     });
   }
 
+  cameraDeviceSelect?.addEventListener("change", () => {
+    onSelectCameraDevice(cameraDeviceSelect.value);
+  });
+  refreshCamerasBtn?.addEventListener("click", () => {
+    onRefreshCameras();
+  });
+
   if (imageViewer) {
     const viewerClose = imageViewer.querySelector(".viewer-close");
     if (viewerClose) {
@@ -1578,6 +1691,8 @@ export function initUI({
   });
 
   return {
+    setSensitivity: (config) => setSensitivity(config),
+    getSensitivity: () => ({ ...currentSensitivity }),
     setActiveModel,
     setModels,
     getModels: () => [],
@@ -1587,6 +1702,8 @@ export function initUI({
     setHandStatus,
     setCameraActive,
     setCameraLoading,
+    setCameraDevices,
+    setCameraRefreshLoading,
     showError,
     clearError,
     showUploadFeedback,

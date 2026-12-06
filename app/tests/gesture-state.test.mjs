@@ -158,6 +158,46 @@ assert.equal(ZOOM_MIN_RADIUS_FACTOR, 0.002);
 assert.equal(ZOOM_MAX_RADIUS_FACTOR, 4.0);
 assert.equal(PAN_BOUNDS_SCALE, 1.5);
 
+// La sensibilidad dinámica escala rotación, pan y zoom manteniendo factores finitos.
+const rotationBase = createGestureState();
+const rotationScaled = createGestureState({ sensitivity: { rotation: 2, pan: 1, zoom: 1 } });
+const rHands0 = [makeHand({ palmX: 0.50 })];
+const rHands1 = [makeHand({ palmX: 0.60 })];
+rotationBase.update({ hands: rHands0, deltaSeconds: 0.025 });
+rotationScaled.update({ hands: rHands0, deltaSeconds: 0.025 });
+const rBase = rotationBase.update({ hands: rHands1, deltaSeconds: 0.025 });
+const rScaled = rotationScaled.update({ hands: rHands1, deltaSeconds: 0.025 });
+assert.ok(Math.abs(rScaled.rotationY - rBase.rotationY * 2) < 1e-9);
+assert.deepEqual(rotationScaled.setSensitivity({ rotation: 1, pan: 1, zoom: 1 }), { zoom: 1, pan: 1, rotation: 1 });
+assert.deepEqual(rotationScaled.getSensitivity(), { zoom: 1, pan: 1, rotation: 1 });
+
+const makeSingleMotion = (pose, scaleFactor) => {
+    const g = createGestureState({ sensitivity: { pan: scaleFactor, rotation: scaleFactor, zoom: scaleFactor } });
+    g.update({ hands: [makeHand({ palmX: 0.4, fist: pose === "fist" })], cameraDistance: 40, deltaSeconds: 0.025 });
+    for (let i = 1; i <= 3; i++) g.update({ hands: [makeHand({ palmX: 0.4, fist: pose === "fist" })], cameraDistance: 40, deltaSeconds: 0.025 });
+    return g.update({ hands: [makeHand({ palmX: 0.48, fist: pose === "fist" })], cameraDistance: 40, deltaSeconds: 0.025 });
+};
+const pBase = makeSingleMotion("fist", 1);
+const pScaled = makeSingleMotion("fist", 2);
+assert.ok(Math.abs(pScaled.panDeltaX - pBase.panDeltaX * 2) < 1e-9);
+const rrBase = makeSingleMotion("open", 1);
+const rrScaled = makeSingleMotion("open", 2);
+assert.ok(Math.abs(rrScaled.rotationY - rrBase.rotationY * 2) < 1e-9);
+
+function measureScaledZoom(zoom) {
+    const g = createGestureState({ sensitivity: { zoom, pan: 1, rotation: 1 } });
+    let output;
+    for (let i = 0; i < 5; i++) output = g.update({ hands: [makeHand({ palmX: 0.41, fist: true }), makeHand({ palmX: 0.59, fist: true })], deltaSeconds: 0.025 });
+    for (let i = 1; i <= 8; i++) {
+        const spread = i * 0.012;
+        output = g.update({ hands: [makeHand({ palmX: 0.41 - spread, fist: true }), makeHand({ palmX: 0.59 + spread, fist: true })], deltaSeconds: 0.025 });
+    }
+    return output.zoomFactor;
+}
+const zBase = measureScaledZoom(1);
+const zScaled = measureScaledZoom(2);
+assert.ok(zScaled < zBase && Number.isFinite(zScaled) && zScaled > 0.65, "Mayor sensibilidad debe escalar el zoom sin exceder el límite por frame");
+
 const resolvedWasm = resolveMediaPipeAssetUrl("mediapipe/wasm", { stripTrailingSlash: true });
 assert.ok(resolvedWasm.endsWith("mediapipe/wasm") && !resolvedWasm.endsWith("/"));
 
