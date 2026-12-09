@@ -518,3 +518,16 @@
 | Compilación y verificación offline | `npm run build` + `node tools/check-offline.mjs` | OK | Vite compiló `77 modules`; `0` referencias CDN no permitidas |
 | Paquete portable | `npm run build:portable` | OK | Paquete `portable/` actualizado el `2026-12-05 23:33:38` con ambos GLB (`369e4cd059.glb` y `aff8a2f91c.glb`) |
 | Navegador Portable (`portable/serve.mjs`, `:5189`) | `http://127.0.0.1:5189/` (`800×496`) | OK | Inicio colapsado (`opacity: 0`, `inert: true`); apertura con `#speckle-panel-toggle` dentro del viewport (`styleLeft: -205px`); exclusión mutua con `#sensitivity-toggle`; cierre con `Escape` sin cambiar pestaña; auto-desvanecimiento tras `pointerleave` (`3250 ms`); cambio `Complejo` ↔ `Edificio Educación` con `0` errores de consola |
+
+---
+
+## 2026-12-09 — Verificación final: visión a una persona, visor PDF lámina por lámina y paquete portable
+
+| Prueba | Comando / Entorno | Resultado | Detalle |
+|---|---|---|---|
+| Pruebas unitarias (9 suites) | `camera-devices` (6/6), `gesture-state`, `hand-overlay`, `idle-recenter`, `model-registry`, `model-upload`, `smoke-assets`, `speckle-loader`, `zoom-depth` | OK | Código de salida `0` en las 9 suites; `gesture-state.test.mjs` valida filtrado a una sola persona, coherencia de pareja y `detail-page`; `smoke-assets.test.mjs` valida el PDF único en `planos.json` y los 4 documentos en `documentos.json` |
+| Compilación y verificación offline | `npm run build` + `node tools/check-offline.mjs` | OK | Vite v8.4.0 (`77` módulos en `252 ms`); `0` referencias a CDNs externos no permitidos en `dist/` |
+| Generación y validación de paquete portable | `npm run build:portable` (sin `--with-node`) | OK | `portable/app/planos/` contiene únicamente `Final para imprimir_compressed.pdf` (`30,849,865` B / `29.42 MB`), `planos.json` y `LEEME.txt` (sin los 10 PDFs antiguos); `portable/app/documentos/` conserva los 4 documentos y `documentos.json` |
+| Navegador Portable: carga inicial (`:5179`) | `PORT=5179 NO_OPEN=1 node portable/serve.mjs` + `preview_open` + `preview_snapshot` | OK | Carga inicial en `http://127.0.0.1:5179/` con `0` errores o advertencias en consola |
+| Navegador Portable: vista directa de Planos y gestos detalle | `preview_click` (`#tab-documentacion`) + `preview_evaluate` (`Promise.race` <= 4.5 s) | OK | Abre directamente `Final para imprimir_compressed.pdf` en **Lámina 1 / 34** con `ui.getMode() === "detail"` (solicitudes HTTP 206); `detail-page` `next` → lámina `2 / 34`; `detail-page` `prev` → lámina `1 / 34`; `detail-zoom` (`1.5×`) → `150%` y `detail-pan` (`0.05, 0.05`) sin errores; `detail-close` no cierra la vista directa (`mode: "detail"`, `isDetailOpen: true`, `contentHidden: false`) |
+| Navegador Portable: sub-vista Documentos y retorno a Complejo | `preview_click` (Documentos y `#tab-speckle-1`) + `preview_evaluate` (`Promise.race` <= 4.5 s) + `preview_snapshot` | OK | Sub-vista **Documentos** muestra las 4 tarjetas del carrusel (`documentos.json`) con `ui.getMode() === "carousel"`; al volver a **Complejo**, `ui.getMode() === "model"`, `#scene` visible, `#content-section` oculto y `0` errores en consola; proceso temporal `serve.mjs` detenido limpiamente |

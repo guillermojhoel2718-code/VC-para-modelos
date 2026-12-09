@@ -39,6 +39,15 @@ export const GESTURE_SETTINGS = Object.freeze({
     TWO_HAND_EXIT_FRAMES: 4,
     DUPLICATE_PALM_DISTANCE: 0.08,
     MIN_HANDEDNESS_SCORE: 0.60,
+    MIN_PALM_SIZE: 0.055,
+    PAIR_MIN_SIZE_RATIO: 0.65,
+    PAIR_MAX_DISTANCE_PALM_MULT: 7.5,
+    PAIR_MAX_DISTANCE_MIN: 0.75,
+    PAIR_MAX_VERTICAL_PALM_MULT: 3.8,
+    PAIR_MAX_VERTICAL_MIN: 0.35,
+    OPERATOR_LOCK_GRACE_SECONDS: 1.0,
+    OPERATOR_MATCH_MAX_DIST: 0.32,
+    OPERATOR_SIZE_MIN_RATIO: 0.55,
     POSE_CONFIRM_FRAMES: 3,
     FINGER_FLEX_EXT_MAX: 0.22,
     FINGER_EXTEND_EXT_MIN: 0.38,
@@ -73,6 +82,8 @@ export const GESTURE_SETTINGS = Object.freeze({
     DETAIL_PAN_SMOOTHING: 16,
     DETAIL_CLOSE_COOLDOWN: 0.6,
     DETAIL_CLOSE_MIN_DISPLACEMENT: 0.18,
+    DETAIL_PAGE_HORIZONTAL_RATIO: 1.25,
+    DETAIL_CLOSE_VERTICAL_RATIO: 1.4,
     PINCH_TAP_MAX_DURATION: 0.5
 });
 
@@ -461,6 +472,13 @@ function extractHandednessScore(hand, handednesses, index) {
     return 1.0;
 }
 
+function extractHandednessCategory(hand, handednesses, index) {
+    const entry = Array.isArray(handednesses) ? handednesses[index] : null;
+    const item = Array.isArray(entry) ? entry[0] : entry;
+    const category = hand?.categoryName ?? item?.categoryName ?? item?.category_name;
+    return category === "Left" || category === "Right" ? category : null;
+}
+
 /**
  * Filtra manos válidas (>=21 landmarks finitos), descarta detecciones con bajo score de handedness,
  * elimina manos duplicadas sobre la misma palma (centros de palma a < DUPLICATE_PALM_DISTANCE)
@@ -471,7 +489,8 @@ export function selectValidHands(
     {
         handednesses = null,
         minHandednessScore = GESTURE_SETTINGS.MIN_HANDEDNESS_SCORE,
-        duplicatePalmDistance = GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE
+        duplicatePalmDistance = GESTURE_SETTINGS.DUPLICATE_PALM_DISTANCE,
+        minPalmSize = GESTURE_SETTINGS.MIN_PALM_SIZE
     } = {}
 ) {
     if (!Array.isArray(hands) || hands.length === 0) return [];
@@ -489,23 +508,20 @@ export function selectValidHands(
         const score = extractHandednessScore(lm, handednesses, i);
         if (score < minScore) continue;
 
+        const size = palmSize(lm);
+        if (size < minPalmSize) continue;
         candidates.push({
             landmarks: lm,
             score,
-            size: palmSize(lm),
-            center: palmCenter(lm)
+            size,
+            center: palmCenter(lm),
+            categoryName: extractHandednessCategory(lm, handednesses, i)
         });
     }
 
     if (candidates.length === 0) return [];
 
-    // Priorizar mayor confianza y luego mayor tamaño de palma al deduplicar
-    candidates.sort((a, b) => {
-        if (Math.abs(b.score - a.score) > 0.08) {
-            return b.score - a.score;
-        }
-        return b.size - a.size;
-    });
+    candidates.sort((a, b) => b.size - a.size || b.score - a.score);
 
     const keptCandidates = [];
     for (const candidate of candidates) {
@@ -519,11 +535,28 @@ export function selectValidHands(
 
         if (!isDuplicate) {
             keptCandidates.push(candidate);
-            if (keptCandidates.length >= 2) break;
         }
     }
-
-    return keptCandidates.map((item) => item.landmarks);
+    const primary = keptCandidates[0];
+    if (!primary) return [];
+    const pair = keptCandidates.slice(1).find((candidate) => {
+        const ratio = Math.min(primary.size, candidate.size) / Math.max(primary.size, candidate.size);
+        const dx = Math.abs(primary.center.x - candidate.center.x);
+        const dy = Math.abs(primary.center.y - candidate.center.y);
+        const distance = Math.hypot(dx, dy);
+        const maxDistance = Math.max(GESTURE_SETTINGS.PAIR_MAX_DISTANCE_MIN, Math.max(primary.size, candidate.size) * GESTURE_SETTINGS.PAIR_MAX_DISTANCE_PALM_MULT);
+        const maxVertical = Math.max(GESTURE_SETTINGS.PAIR_MAX_VERTICAL_MIN, Math.max(primary.size, candidate.size) * GESTURE_SETTINGS.PAIR_MAX_VERTICAL_PALM_MULT);
+        return ratio >= GESTURE_SETTINGS.PAIR_MIN_SIZE_RATIO && distance <= maxDistance && dy <= maxVertical &&
+            (!primary.categoryName || !candidate.categoryName || primary.categoryName !== candidate.categoryName);
+    });
+    const selected = pair ? [primary, pair] : [primary];
+    for (const candidate of selected) {
+        Object.defineProperties(candidate.landmarks, {
+            __operatorCategory: { configurable: true, value: candidate.categoryName },
+            __operatorPalmSize: { configurable: true, value: candidate.size }
+        });
+    }
+    return selected.map((item) => item.landmarks);
 }
 
 /**
@@ -611,6 +644,9 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
     let twoHandPoseFrames = 0;
     let previousDetailPalm = null;
     let detailCloseCooldown = 0;
+    let detailSwipeCooldown = 0;
+    let operatorLock = null;
+    let operatorLostSeconds = 0;
     let clutchReanchor = false;
 
     // Estado de pérdida y reentrada sin saltos
@@ -687,6 +723,7 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
         twoHandPoseFrames = 0;
         previousDetailPalm = null;
         detailCloseCooldown = 0;
+        detailSwipeCooldown = 0;
         clutchReanchor = false;
         confirmedTwoHands = false;
         twoHandCandidateFrames = 0;
@@ -705,6 +742,8 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
         handLossElapsed = 0;
         reentryFramesRemaining = 0;
         clearTrackingReferences();
+        operatorLock = null;
+        operatorLostSeconds = 0;
     }
 
     function setMode(mode) {
@@ -873,6 +912,7 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
             controllerMode = requestedMode;
         }
         detailCloseCooldown = Math.max(0, detailCloseCooldown - dt);
+        detailSwipeCooldown = Math.max(0, detailSwipeCooldown - dt);
 
         if (swipeCooldownTimer > 0) {
             swipeCooldownTimer = Math.max(0, swipeCooldownTimer - dt);
@@ -881,7 +921,44 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
         rotationX = Number.isFinite(currentRotationX) ? currentRotationX : 0;
         rotationY = Number.isFinite(currentRotationY) ? currentRotationY : 0;
 
-        const validHands = selectValidHands(hands, { handednesses });
+        let validHands = selectValidHands(hands, { handednesses });
+        if (operatorLock) {
+            const matches = validHands.filter((hand) => {
+                const center = palmCenter(hand);
+                const size = palmSize(hand);
+                const ratio = Math.min(size, operatorLock.size) / Math.max(size, operatorLock.size);
+                const anchors = operatorLock.centers?.length ? operatorLock.centers : [operatorLock.center];
+                return anchors.some((anchor) => Math.hypot(center.x - anchor.x, center.y - anchor.y) <= GESTURE_SETTINGS.OPERATOR_MATCH_MAX_DIST) && ratio >= GESTURE_SETTINGS.OPERATOR_SIZE_MIN_RATIO;
+            });
+            if (matches.length) {
+                // Una segunda mano puede estar lejos del centro medio anterior; selectValidHands
+                // ya la validó como pareja coherente de la mano bloqueada.
+                validHands = validHands.length === 2 && matches.length === 1 ? validHands : matches;
+                operatorLostSeconds = 0;
+                const centers = validHands.map(palmCenter);
+                operatorLock.centers = centers.map((point) => ({ ...point }));
+                operatorLock.center = { x: centers.reduce((sum, point) => sum + point.x, 0) / centers.length, y: centers.reduce((sum, point) => sum + point.y, 0) / centers.length };
+                const size = validHands.reduce((sum, hand) => sum + palmSize(hand), 0) / validHands.length;
+                operatorLock.size = smoothValue(operatorLock.size, size, 8, dt);
+            } else {
+                operatorLostSeconds += dt;
+                validHands = [];
+                if (operatorLostSeconds >= GESTURE_SETTINGS.OPERATOR_LOCK_GRACE_SECONDS) {
+                    operatorLock = null;
+                    operatorLostSeconds = 0;
+                    validHands = selectValidHands(hands, { handednesses });
+                }
+            }
+        }
+        if (!operatorLock && validHands.length) {
+            const centers = validHands.map(palmCenter);
+            operatorLock = {
+                center: { x: centers.reduce((sum, point) => sum + point.x, 0) / centers.length, y: centers.reduce((sum, point) => sum + point.y, 0) / centers.length },
+                centers: centers.map((point) => ({ ...point })),
+                size: validHands.reduce((sum, hand) => sum + palmSize(hand), 0) / validHands.length
+            };
+            operatorLostSeconds = 0;
+        }
         const gestures = [];
 
         // 1. Caso sin manos: limpiar referencias y aplicar periodo de gracia (~300 ms)
@@ -1125,8 +1202,30 @@ export function createGestureState({ mirrored = true, initialMode = "model", sen
                 const dx = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.x - palm.x) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt * sensitivityState.pan));
                 const dy = Math.max(-0.12, Math.min(0.12, (previousDetailPalm.y - palm.y) * GESTURE_SETTINGS.DETAIL_PAN_SMOOTHING * sampleDt * sensitivityState.pan));
                 if (dx || dy) gestures.push({ type: "detail-pan", dx, dy });
-            } else if (hasFreshFrame && pose === "open" && previousDetailPalm && detailCloseCooldown <= 0) {
-                if (palm.y - previousDetailPalm.y >= GESTURE_SETTINGS.DETAIL_CLOSE_MIN_DISPLACEMENT) { gestures.push({ type: "detail-close" }); detailCloseCooldown = GESTURE_SETTINGS.DETAIL_CLOSE_COOLDOWN; }
+            } else if (hasFreshFrame && pose === "open" && previousDetailPalm) {
+                const dx = (mirrored ? -1 : 1) * (palm.x - previousDetailPalm.x);
+                const dy = palm.y - previousDetailPalm.y;
+                const vx = sampleDt > 0.0001 ? dx / sampleDt : 0;
+                const screenX = mirrored ? 1 - palm.x : palm.x;
+                if (!swipeArmed) {
+                    swipeQuietFrames = Math.abs(vx) < GESTURE_SETTINGS.SWIPE_REARM_SPEED && Math.abs(screenX - 0.5) < GESTURE_SETTINGS.SWIPE_REARM_CENTER_RADIUS ? swipeQuietFrames + 1 : 0;
+                    if (detailSwipeCooldown <= 0 && swipeQuietFrames >= 3) { swipeArmed = true; swipeQuietFrames = 0; }
+                } else if (detailSwipeCooldown <= 0 && Math.abs(vx) >= GESTURE_SETTINGS.SWIPE_VELOCITY_THRESHOLD && Math.abs(dx) > Math.abs(dy) * GESTURE_SETTINGS.DETAIL_PAGE_HORIZONTAL_RATIO) {
+                    if (!swipeStartPalm) { swipeStartPalm = { ...previousDetailPalm }; swipeStartTime = currentTime - sampleDt; }
+                    const displacement = (mirrored ? -1 : 1) * (palm.x - swipeStartPalm.x);
+                    if (Math.abs(displacement) >= GESTURE_SETTINGS.SWIPE_MIN_DISPLACEMENT && currentTime - swipeStartTime <= GESTURE_SETTINGS.SWIPE_MAX_DURATION) {
+                        gestures.push({ type: "detail-page", direction: displacement < 0 ? "next" : "prev" });
+                        detailSwipeCooldown = GESTURE_SETTINGS.SWIPE_COOLDOWN;
+                        swipeArmed = false;
+                        swipeQuietFrames = 0;
+                        swipeStartPalm = null;
+                        detailCloseCooldown = GESTURE_SETTINGS.DETAIL_CLOSE_COOLDOWN;
+                    }
+                } else if (swipeStartPalm && currentTime - swipeStartTime > GESTURE_SETTINGS.SWIPE_MAX_DURATION) swipeStartPalm = null;
+                if (detailCloseCooldown <= 0 && dy >= GESTURE_SETTINGS.DETAIL_CLOSE_MIN_DISPLACEMENT && dy > Math.abs(dx) * GESTURE_SETTINGS.DETAIL_CLOSE_VERTICAL_RATIO) {
+                    gestures.push({ type: "detail-close" });
+                    detailCloseCooldown = GESTURE_SETTINGS.DETAIL_CLOSE_COOLDOWN;
+                }
             }
             if (hasFreshFrame) previousDetailPalm = palm;
             stateMode = pose === "fist" ? "panning" : "rotating";

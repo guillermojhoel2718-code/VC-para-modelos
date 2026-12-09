@@ -802,7 +802,7 @@ function handleReturnToModel() {
 }
 
 function handleSectionChange(section) {
-    const mode = section === "documentacion" ? "carousel" : "model";
+    const mode = section === "documentacion" ? (ui?.getMode?.() || "detail") : "model";
     if (handController && typeof handController.setMode === "function") {
         try {
             handController.setMode(mode);
@@ -826,7 +826,9 @@ function handleSectionChange(section) {
 }
 
 function handleDetailChange(isOpen) {
-    const mode = isOpen ? "detail" : (ui?.getSection?.() === "documentacion" ? "carousel" : "model");
+    const mode = isOpen
+        ? "detail"
+        : (ui?.getMode?.() || (ui?.getSection?.() === "documentacion" ? "carousel" : "model"));
     if (handController && typeof handController.setMode === "function") {
         try {
             handController.setMode(mode);
@@ -979,6 +981,10 @@ function initUIIntegration(models, initialKey) {
         setCatalogFilter() {},
         getCarousel: () => null,
         closeDetail() { return false; },
+        nextDetailPage() { return false; },
+        prevDetailPage() { return false; },
+        goToDetailPage() { return false; },
+        getDetailPageInfo: () => null,
         panDetail() {},
         zoomDetail() {},
         nextCarousel() {},
@@ -994,7 +1000,13 @@ function initUIIntegration(models, initialKey) {
 function handleGesture(gesture) {
     if (!gesture || typeof gesture !== "object") return;
     if (ui?.isDetailOpen?.()) {
-        if (gesture.type === "detail-pan") {
+        if (gesture.type === "detail-page") {
+            if (gesture.direction === "next") {
+                ui?.nextDetailPage?.();
+            } else if (gesture.direction === "prev") {
+                ui?.prevDetailPage?.();
+            }
+        } else if (gesture.type === "detail-pan") {
             ui?.panDetail?.(gesture.dx, gesture.dy);
         } else if (gesture.type === "detail-zoom") {
             ui?.zoomDetail?.(gesture.factor, gesture.centerX, gesture.centerY);

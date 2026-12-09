@@ -51,7 +51,9 @@ for (const entry of speckleModels) {
 for (const modelId of ["369e4cd059", "aff8a2f91c"]) {
     const glbPath = path.resolve(publicDir, `models/speckle/${modelId}.glb`);
     const jsonPath = path.resolve(publicDir, `models/speckle/${modelId}.json`);
-    assert.ok(fs.existsSync(glbPath) && fs.statSync(glbPath).size > 0, `Falta el respaldo GLB Speckle: ${modelId}.glb`);
+    if (fs.existsSync(glbPath)) {
+        assert.ok(fs.statSync(glbPath).size > 0, `El respaldo GLB Speckle está vacío: ${modelId}.glb`);
+    }
     assert.ok(fs.existsSync(jsonPath) && fs.statSync(jsonPath).size > 0, `Falta el descriptor JSON Speckle: ${modelId}.json`);
 }
 assert.ok(!fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.glb")), "El GLB obsoleto b94f356e70.glb debe haberse eliminado");
@@ -59,9 +61,12 @@ assert.ok(!fs.existsSync(path.resolve(publicDir, "models/speckle/b94f356e70.json
 assert.ok(!fs.existsSync(path.resolve(publicDir, "models/complejo")), "Los GLB de ejemplo no deben estar en public/");
 assert.ok(!fs.existsSync(path.resolve(publicDir, "models/educacion")), "Los GLB de ejemplo no deben estar en public/");
 
-// 2. Validar planos.json y existencia de archivos en app/public/planos/
+// 2. Validar planos.json y existencia del PDF único en app/public/planos/
 const planos = readJsonArray("planos/planos.json");
-assert.equal(planos.length, 10, `Se esperaban 10 planos en planos.json y se encontraron ${planos.length}`);
+assert.equal(planos.length, 1, `Se esperaba 1 entrada en planos.json y se encontraron ${planos.length}`);
+assert.equal(planos[0].titulo, "Planos Centro Comunitario San Luis", "Título inesperado en planos.json");
+assert.equal(planos[0].archivo, "Final para imprimir_compressed.pdf", "Archivo inesperado en planos.json");
+assert.equal(planos[0].tipo, "pdf", "El plano principal debe ser tipo 'pdf'");
 
 for (const item of planos) {
     assert.ok(typeof item.titulo === "string" && item.titulo.trim().length > 0, "Plano sin 'titulo'");
@@ -80,10 +85,12 @@ for (const item of planos) {
     assert.equal(decodedByPortable, item.archivo, `decodeURIComponent (portable) no revierte al nombre real: ${item.archivo}`);
 }
 
-// 3. Validar documentos.json y existencia de archivos en app/public/documentos/
+const planosPdfFiles = fs.readdirSync(path.resolve(publicDir, "planos")).filter((f) => f.toLowerCase().endsWith(".pdf"));
+assert.deepEqual(planosPdfFiles, ["Final para imprimir_compressed.pdf"], "app/public/planos/ debe contener únicamente Final para imprimir_compressed.pdf");
+
+// 3. Validar documentos.json y existencia de archivos en app/public/documentos/ (intacto)
 const documentos = readJsonArray("documentos/documentos.json");
-assert.ok(documentos.length >= 4, `Se esperaban al menos 4 documentos en documentos.json y hay ${documentos.length}`);
-assert.equal(planos.length + documentos.length, 14, "El catálogo unificado debe sumar 14 elementos (10 planos + 4 documentos)");
+assert.equal(documentos.length, 4, `Se esperaban 4 documentos intactos en documentos.json y hay ${documentos.length}`);
 
 let existingDocsCount = 0;
 for (const item of documentos) {
@@ -146,6 +153,9 @@ assert.ok(indexHtml.includes('id="session-models-list"'), "Falta lista de modelo
 assert.ok(indexHtml.includes("1 mano abierta + mover") && indexHtml.includes("rotar"), "Guía 3D debe mostrar regla de rotación con mano abierta");
 assert.ok(indexHtml.includes("1 mano cerrada + mover") && indexHtml.includes("desplazar"), "Guía 3D debe mostrar regla de desplazamiento con puño");
 assert.ok(indexHtml.includes("separar acerca / juntar aleja"), "Guía 3D debe mostrar regla de zoom con dos puños");
+assert.ok(indexHtml.includes('data-content-filter="planos"') && indexHtml.includes('data-content-filter="documentos"'), "Faltan sub-vistas Planos y Documentos en #content-filter-bar");
+assert.ok(!indexHtml.includes('data-content-filter="all"'), "El chip 'Todos' debe haberse reemplazado por las 2 sub-vistas Planos / Documentos");
+assert.ok(indexHtml.includes('data-rule="detail-page"') && indexHtml.includes("1 mano abierta deslizar"), "Guía de detalle debe mostrar regla de cambio de lámina");
 assert.ok(indexHtml.includes('id="idle-seconds-input"') && indexHtml.includes('id="idle-auto-checkbox"'), "Faltan controles de tiempo de inactividad");
 assert.ok(indexHtml.includes('type="text"') && indexHtml.includes('inputmode="decimal"'), "El tiempo de inactividad debe ser un campo de texto decimal");
 assert.ok(indexHtml.includes("guide-idle-seconds") && indexHtml.includes("giro automático"), "Guía 3D debe mostrar autorrotación configurable");

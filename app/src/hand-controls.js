@@ -20,7 +20,7 @@ import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import { GESTURE_SETTINGS, createGestureState, smoothValue } from "./gesture-state.js";
 import { createHandOverlay } from "./hand-overlay.js";
 
-export const NUM_HANDS = 2;
+export const NUM_HANDS = 4;
 export const DETECTION_INTERVAL_MS = 25;
 export const MIN_HAND_DETECTION_CONFIDENCE = 0.65;
 export const MIN_HAND_PRESENCE_CONFIDENCE = 0.65;
@@ -943,7 +943,13 @@ export function createHandController({
                 panning: ["panning", "1 mano cerrada (puño): mueve para desplazar"],
                 zooming: ["zooming", "2 puños: separa para acercar, junta para alejar"],
                 "zoom-paused": ["zoom-paused", "Zoom en pausa: cierra ambos puños para continuar"],
-                carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"]
+                carousel: ["carousel", "Modo carrusel: desliza para navegar o pellizca para abrir"],
+                ...(gesture.getMode() === "detail" ? {
+                    rotating: ["rotating", "Detalle: palma abierta, desliza para cambiar lámina o baja para cerrar"],
+                    panning: ["panning", "Detalle: puño cerrado, mueve para desplazar"],
+                    zooming: ["zooming", "Detalle: separa o junta ambos puños para ajustar zoom"],
+                    "zoom-paused": ["zoom-paused", "Detalle: abre ambas manos para pausar el zoom"]
+                } : {})
             };
 
             if (landmarker && statusState !== "error") {

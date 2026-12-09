@@ -309,49 +309,65 @@ pause
 fs.writeFileSync(path.join(portableDir, "iniciar.bat"), iniciarBatContent, "utf8");
 
 const leemeContent = `========================================================================
-CENTRO COMUNITARIO SAN LUIS ? VISOR 3D INTERACTIVO (PORTABLE)
+CENTRO COMUNITARIO SAN LUIS — VISOR 3D INTERACTIVO (PORTABLE)
 ========================================================================
 
 INICIAR Y CERRAR
-- Haga doble clic en iniciar.bat. Se abrirï¿½ el navegador en
+- Haga doble clic en iniciar.bat. Se abrirá el navegador en
   http://127.0.0.1:5173.
-- No cierre la ventana negra mientras usa la aplicaciï¿½n: mantiene activo
+- No cierre la ventana negra mientras usa la aplicación: mantiene activo
   el servidor local.
 - Para salir, vuelva a la ventana negra y presione Ctrl+C.
 
-PESTAï¿½AS
+PESTAÑAS
 - Complejo: modelo de Speckle con copia incluida.
-- Modelo 2: segundo modelo de Speckle; puede incluir una caja para pegar
-  el vï¿½nculo del modelo.
-- Subir modelo: cargue un archivo FBX o GLB de respaldo desde su equipo.
-- Planos y documentos: explore los archivos disponibles.
+- Edificio Educación: segundo modelo de Speckle con copia incluida; puede
+  editar el vínculo desde el botón "Link Speckle".
+- Subir modelo: cargue un archivo FBX, GLB o GLTF de respaldo desde su equipo.
+- Planos y documentos: incluye dos sub-vistas:
+  * Planos (activa al entrar): visor PDF directo lámina por lámina (34 láminas)
+    con re-renderizado nítido al hacer zoom (1×–8×).
+  * Documentos: carrusel 3D con los documentos PDF del proyecto; al abrir
+    uno se muestra en el mismo visor lámina por lámina.
 
 CONTROLES DEL MODELO
 - Mouse: clic izquierdo y arrastrar para rotar; rueda para acercar o alejar;
   clic derecho y arrastrar para desplazar.
+- Bloqueo de cámara a 1 persona: la visión por computadora prioriza y
+  bloquea el seguimiento a la persona principal frente a la cámara,
+  ignorando manos secundarias de terceros en el fondo.
 - Una mano abierta y moverla: rotar.
 - Cerrar el puño y mover la mano: desplazar.
 - Dos puños cerrados: separarlos para acercar y juntarlos para alejar.
 - Dos palmas abiertas: pausar el zoom; cerrar ambos puños reanuda sin salto.
 - Mientras haya al menos una mano detectada (aunque esté quieta) o interacción con
   mouse/teclado, la cámara no se recentra ni gira sola.
-- Tras 2 segundos sin manos detectadas ni interacción (tiempo configurable en la
-  campo de texto "Centrar y girar tras" (admite coma o punto; Enter/blur aplica),
+- Tras 2 segundos sin manos detectadas ni interacción (tiempo configurable en el
+  campo de texto "Centrar y girar tras" —admite coma o punto; Enter/blur aplica—,
   o desactivable con la casilla "Auto" / 0),
   la cámara se centra suavemente y comienza a girar.
 
 CONTROLES DE PLANOS Y DOCUMENTOS
-- Deslizar cambia de tarjeta; pellizcar abre la tarjeta.
-- Dentro de un plano, cerrar el puño y mover la mano desplaza la vista.
-- Dos puños cerrados acercan/alejan; dos palmas abiertas pausan el zoom.
-- Deslizar hacia abajo cierra el plano.
+- En Planos (vista directa lámina por lámina) y en Documentos abiertos:
+  * Teclado / botones: Anterior / Siguiente, selector numérico de lámina (1..34),
+    flechas Izquierda/Derecha o RePág/AvPág para cambiar de lámina; + / - / 0,
+    rueda del mouse y arrastre para zoom nítido (1×–8×) y desplazamiento.
+  * Gestos de mano:
+    - 1 mano abierta deslizar izquierda/derecha: cambiar lámina.
+    - 1 puño cerrado + mover: desplazar lámina.
+    - 2 puños cerrados: zoom (2 palmas abiertas = pausa).
+    - Gesto de cerrar: vuelve al carrusel únicamente desde Documentos (en la
+      vista directa de Planos no cierra el visor; use Escape o × para volver
+      al modelo 3D).
+- En Documentos (carrusel 3D):
+  * Deslizar cambia de tarjeta; pellizco rápido abre el documento.
 
 CON Y SIN INTERNET
-- La copia incluida del Complejo funciona sin internet.
-- Con internet, use ï¿½Buscar actualizaciï¿½nï¿½ para consultar una versiï¿½n reciente.
-- Un vï¿½nculo pegado en la caja de Speckle se guarda solo en ese navegador.
+- Las copias incluidas de Complejo y Edificio Educación funcionan sin internet.
+- Con internet, use "Buscar actualización" para consultar una versión reciente.
+- Un vínculo pegado en la caja de Speckle se guarda solo en ese navegador.
   Para incluir un modelo en el paquete: configure speckle.json y ejecute
-  npm run sync-speckle y despuï¿½s npm run build:portable.
+  npm run sync-speckle y después npm run build:portable.
 
 REQUISITOS
 - Windows 10/11 y un navegador moderno.

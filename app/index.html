@@ -194,12 +194,9 @@
           <h2 id="content-title">Planos y Documentos</h2>
         </div>
         <div class="content-heading-controls">
-          <div id="content-filter-bar" class="content-filter-bar" role="group" aria-label="Filtrar planos y documentos">
-            <button type="button" class="filter-chip is-active" data-content-filter="all" aria-pressed="true">
-              Todos <span class="filter-chip-count" data-filter-count="all">14</span>
-            </button>
-            <button type="button" class="filter-chip" data-content-filter="planos" aria-pressed="false">
-              Planos <span class="filter-chip-count" data-filter-count="planos">10</span>
+          <div id="content-filter-bar" class="content-filter-bar" role="group" aria-label="Sub-vistas de planos y documentos">
+            <button type="button" class="filter-chip is-active" data-content-filter="planos" aria-pressed="true">
+              Planos
             </button>
             <button type="button" class="filter-chip" data-content-filter="documentos" aria-pressed="false">
               Documentos <span class="filter-chip-count" data-filter-count="documentos">4</span>
@@ -275,17 +272,21 @@
 
       <!-- Reglas para MODO DETALLE (plano o PDF abierto) -->
       <div class="guide-group" data-guide-group="detail" hidden>
-        <div class="gesture-rule" data-rule="detail-pan">
-          <span class="rule-icon" aria-hidden="true">✊</span>
-          <span class="rule-text"><strong>Mover:</strong> desplazar vista</span>
+        <div class="gesture-rule" data-rule="detail-page">
+          <span class="rule-icon" aria-hidden="true">↔</span>
+          <span class="rule-text"><strong>1 mano abierta deslizar</strong> → cambiar lámina</span>
         </div>
-        <div class="gesture-rule" data-rule="detail-zoom">
+        <div class="gesture-rule" data-rule="detail-pan" data-alt-rule="panning">
+          <span class="rule-icon" aria-hidden="true">✊</span>
+          <span class="rule-text"><strong>1 puño + mover</strong> → desplazar lámina</span>
+        </div>
+        <div class="gesture-rule" data-rule="detail-zoom" data-alt-rule="zooming">
           <span class="rule-icon" aria-hidden="true">👐</span>
-          <span class="rule-text"><strong>2 puños:</strong> zoom hacia el centro; 2 palmas abiertas = pausa</span>
+          <span class="rule-text"><strong>2 puños</strong> → zoom (2 palmas abiertas = pausa)</span>
         </div>
         <div class="gesture-rule" data-rule="detail-close">
           <span class="rule-icon" aria-hidden="true">✕</span>
-          <span class="rule-text"><strong>Cerrar:</strong> volver al carrusel</span>
+          <span class="rule-text"><strong>Cerrar:</strong> volver desde documentos</span>
         </div>
       </div>
     </div>

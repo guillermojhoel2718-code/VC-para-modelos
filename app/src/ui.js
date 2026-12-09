@@ -107,8 +107,9 @@ export const HAND_MESSAGES = {
   rotating: "Mano abierta · rotando",
   panning: "Puño · desplazando",
   zooming: "2 puños · separar acerca, juntar aleja",
+  "zoom-paused": "2 palmas abiertas · zoom en pausa",
   carousel: "Control gestual en carrusel activo",
-  detail: "Modo detalle · mover, zoom o cerrar",
+  detail: "Modo detalle · deslizar lámina, puño desplaza, 2 puños zoom",
   error: "⚠ Cámara no disponible · usa el mouse"
 };
 
@@ -312,16 +313,18 @@ export function initUI({
   let isCurrentlyLoading = false;
   let activeCarousel = null;
   let activePdfViewer = null;
+  let activePdfDirect = false;
+  let activePdfSession = null;
   let activePdfCancel = null;
   let activeDetailPanZoom = null;
   let pdfjsModulePromise = null;
   let fadeOutTimeout = null;
   let lastErrorSource = null;
 
-  // Catálogo unificado en caché de planos (10) + documentos (4)
+  // Catálogo unificado en caché de planos (1 PDF con 34 láminas) + documentos (4)
   let unifiedCatalogCache = null;
   let catalogLoadPromise = null;
-  let activeCatalogFilter = "all";
+  let activeCatalogFilter = "planos";
 
   const orderedSpeckleModels = [...speckleModels].sort((a, b) => Number(a.orden) - Number(b.orden));
   const speckleEntryByTab = new Map();
@@ -532,15 +535,43 @@ export function initUI({
     if (document.activeElement === idleSecondsInput || document.activeElement?.matches?.("input, textarea, select, [contenteditable=true]")) return;
     if (e.key === "Escape") {
       if (imageViewer?.open) {
+        e.preventDefault();
         imageViewer.close();
         return;
       }
       if (activePdfViewer) {
-        clearActivePdfViewer();
-        if (contentItems) contentItems.hidden = false;
+        e.preventDefault();
+        if (activePdfDirect) {
+          activateTab("speckle-1");
+        } else {
+          closeDetail();
+        }
         return;
       }
-      if (currentSection !== "speckle-1") activateTab("speckle-1");
+      if (currentSection !== "speckle-1") {
+        e.preventDefault();
+        activateTab("speckle-1");
+      }
+      return;
+    }
+
+    if (activePdfViewer && !imageViewer?.open && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        activePdfSession?.nextPage?.();
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        activePdfSession?.prevPage?.();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        activeDetailPanZoom?.zoomBy?.(1.25, 0.5, 0.5);
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        activeDetailPanZoom?.zoomBy?.(0.8, 0.5, 0.5);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        activeDetailPanZoom?.reset?.();
+      }
     }
   });
 
@@ -923,12 +954,13 @@ export function initUI({
     return pdfjsModulePromise;
   }
 
-  function createDetailPanZoom({ viewport, content, zoomLabel = null, alignTopOnOverflow = false } = {}) {
+  function createDetailPanZoom({ viewport, content, zoomLabel = null, alignTopOnOverflow = false, onScaleChange = null } = {}) {
     if (!viewport || !content) return null;
 
     const MIN_SCALE = 1;
     const MAX_SCALE = 8;
     let scale = 1;
+    let lastNotifiedScale = 1;
     let tx = 0;
     let ty = 0;
     let baseW = 0;
@@ -972,6 +1004,10 @@ export function initUI({
       content.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${scale.toFixed(4)})`;
       if (zoomLabel) {
         zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+      }
+      if (typeof onScaleChange === "function" && Math.abs(scale - lastNotifiedScale) > 1e-4) {
+        lastNotifiedScale = scale;
+        onScaleChange(scale);
       }
     }
 
@@ -1110,6 +1146,14 @@ export function initUI({
     };
   }
 
+  function getCurrentMode() {
+    if (activePdfViewer || imageViewer?.open) return "detail";
+    if (currentSection === "documentacion") {
+      return activeCatalogFilter === "planos" ? "detail" : "carousel";
+    }
+    return "model";
+  }
+
   function syncGuideGroups(mode) {
     if (guideModeTag) {
       if (mode === "detail") guideModeTag.textContent = "MODO DETALLE";
@@ -1122,9 +1166,9 @@ export function initUI({
   }
 
   function syncDetailModeUI(isOpen) {
-    const mode = isOpen ? "detail" : (currentSection === "documentacion" ? "carousel" : "model");
+    const mode = isOpen ? "detail" : getCurrentMode();
     syncGuideGroups(mode);
-    onDetailChange(Boolean(isOpen));
+    onDetailChange(mode === "detail");
   }
 
   function clearActiveDetailPanZoom() {
@@ -1139,6 +1183,8 @@ export function initUI({
       activePdfCancel();
       activePdfCancel = null;
     }
+    activePdfSession = null;
+    activePdfDirect = false;
     if (activePdfViewer) {
       clearActiveDetailPanZoom();
       activePdfViewer.remove();
@@ -1152,7 +1198,7 @@ export function initUI({
       imageViewer.close();
       closed = true;
     }
-    if (activePdfViewer) {
+    if (activePdfViewer && !activePdfDirect) {
       clearActivePdfViewer();
       if (contentItems && currentSection === "documentacion") {
         contentItems.hidden = false;
@@ -1241,38 +1287,75 @@ export function initUI({
 
   function getFilteredCatalogItems(catalog) {
     if (!catalog) return [];
-    if (activeCatalogFilter === "planos") return catalog.planos;
     if (activeCatalogFilter === "documentos") return catalog.documentos;
-    return catalog.all;
+    return catalog.planos;
   }
 
-  function setCatalogFilter(filter = "all") {
-    const normalized = filter === "planos" || filter === "documentos" ? filter : "all";
-    activeCatalogFilter = normalized;
-    syncFilterButtons();
+  function renderDocumentationSubView(catalog) {
+    if (currentSection !== "documentacion") return;
+    if (activeCatalogFilter === "planos") {
+      if (activeCarousel) {
+        activeCarousel.destroy();
+        activeCarousel = null;
+      }
+      const primaryPlan = catalog?.planos?.[0];
+      if (primaryPlan) {
+        openPdfViewer(primaryPlan, true, { direct: true });
+      } else {
+        clearActivePdfViewer();
+        if (contentItems) contentItems.hidden = false;
+        renderEmpty("No hay planos disponibles");
+        syncDetailModeUI(false);
+      }
+      return;
+    }
 
     clearActivePdfViewer();
     if (contentItems) contentItems.hidden = false;
+    renderCarousel(catalog?.documentos || []);
+    syncDetailModeUI(false);
+  }
 
-    if (unifiedCatalogCache && currentSection === "documentacion") {
-      const items = getFilteredCatalogItems(unifiedCatalogCache);
-      if (activeCarousel) {
-        activeCarousel.setItems(items);
-      } else {
-        renderCarousel(items);
+  function setCatalogFilter(filter = "planos") {
+    const normalized = filter === "documentos" ? "documentos" : "planos";
+    activeCatalogFilter = normalized;
+    syncFilterButtons();
+
+    if (currentSection !== "documentacion") return;
+
+    if (unifiedCatalogCache) {
+      renderDocumentationSubView(unifiedCatalogCache);
+    } else {
+      clearActivePdfViewer();
+      if (contentItems) {
+        contentItems.hidden = false;
+        contentItems.replaceChildren();
+        const loadingMsg = document.createElement("p");
+        loadingMsg.className = "empty-state";
+        loadingMsg.textContent = normalized === "planos" ? "Cargando planos…" : "Cargando documentos…";
+        contentItems.appendChild(loadingMsg);
       }
+      syncGuideGroups(normalized === "planos" ? "detail" : "carousel");
+      onDetailChange(normalized === "planos");
+      loadUnifiedCatalog()
+        .then((catalog) => renderDocumentationSubView(catalog))
+        .catch((err) => {
+          console.error("Error al cargar catálogo de planos y documentos:", err);
+          if (currentSection !== "documentacion") return;
+          renderEmpty("Aún no hay planos ni documentos disponibles");
+        });
     }
   }
 
   filterButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      setCatalogFilter(btn.dataset.contentFilter || "all");
+      setCatalogFilter(btn.dataset.contentFilter || "planos");
     });
   });
 
   function showSection(rawSection) {
     let normalizedSection = rawSection;
-      if (rawSection === "planos") {
+    if (rawSection === "planos") {
       normalizedSection = "documentacion";
       activeCatalogFilter = "planos";
     } else if (rawSection === "documentos") {
@@ -1281,8 +1364,8 @@ export function initUI({
     } else if (!speckleEntryByTab.has(rawSection) && rawSection !== "subir" && rawSection !== "documentacion") {
       normalizedSection = "speckle-1";
     } else if (rawSection === "documentacion" && currentSection !== "documentacion") {
-      // Al entrar desde la pestaña principal se muestran los 14 elementos juntos ("Todos")
-      activeCatalogFilter = "all";
+      // Al entrar desde la pestaña principal se abre directamente la vista de Planos
+      activeCatalogFilter = "planos";
     }
 
     syncFilterButtons();
@@ -1290,7 +1373,7 @@ export function initUI({
     if (currentSection === "subir" || currentSection === "documentacion") setSpecklePanelOpen(false);
     syncTabsAria(currentSection);
 
-    const isCarouselView = currentSection === "documentacion";
+    const isDocSection = currentSection === "documentacion";
     const isModelTab = currentSection.startsWith("speckle-");
     const isUploadTab = currentSection === "subir";
 
@@ -1304,8 +1387,8 @@ export function initUI({
 
     // Conservar #scene montado y renderizando en "Modelo" y "Subir modelo" sin destruir WebGL
     if (scene) {
-      scene.hidden = isCarouselView || isUploadTab;
-      scene.setAttribute("aria-hidden", String(isCarouselView));
+      scene.hidden = isDocSection || isUploadTab;
+      scene.setAttribute("aria-hidden", String(isDocSection));
     }
     if (viewportHud) {
       viewportHud.hidden = !isModelTab;
@@ -1314,15 +1397,15 @@ export function initUI({
       uploadSection.hidden = !isUploadTab;
     }
     if (contentSection) {
-      contentSection.hidden = !isCarouselView;
+      contentSection.hidden = !isDocSection;
     }
 
-    // Modo de gestos: carrusel documental o exploración 3D.
-    syncGuideGroups(isCarouselView ? "carousel" : "model");
+    // Modo de gestos: detalle directo en Planos, carrusel en Documentos o exploración 3D.
+    syncGuideGroups(getCurrentMode());
 
     onSectionChange(currentSection);
 
-    if (!isCarouselView) {
+    if (!isDocSection) {
       if (activeCarousel) {
         activeCarousel.destroy();
         activeCarousel = null;
@@ -1340,19 +1423,24 @@ export function initUI({
       scrambleText(contentTitle, "Planos y Documentos", 400);
     }
 
+    if (unifiedCatalogCache) {
+      renderDocumentationSubView(unifiedCatalogCache);
+      return;
+    }
+
     if (contentItems) {
       contentItems.hidden = false;
       contentItems.replaceChildren();
       const loadingMsg = document.createElement("p");
       loadingMsg.className = "empty-state";
-      loadingMsg.textContent = "Cargando planos y documentos…";
+      loadingMsg.textContent = activeCatalogFilter === "planos" ? "Cargando planos…" : "Cargando documentos…";
       contentItems.appendChild(loadingMsg);
     }
 
     loadUnifiedCatalog()
       .then((catalog) => {
         if (currentSection !== "documentacion") return;
-        renderCarousel(getFilteredCatalogItems(catalog));
+        renderDocumentationSubView(catalog);
       })
       .catch((err) => {
         console.error("Error al cargar catálogo de planos y documentos:", err);
@@ -1450,7 +1538,7 @@ export function initUI({
     syncDetailModeUI(true);
   }
 
-  function openPdfViewer(item, isPlans = false) {
+  function openPdfViewer(item, isPlans = false, { direct = false } = {}) {
     if (!contentSection || !contentItems || !item) return;
     clearActivePdfViewer();
     if (imageViewer?.open) {
@@ -1466,6 +1554,7 @@ export function initUI({
 
     const container = document.createElement("div");
     container.className = "pdf-viewer-container";
+    if (direct) container.classList.add("is-direct-plans");
 
     const toolbar = document.createElement("div");
     toolbar.className = "pdf-viewer-toolbar";
@@ -1473,17 +1562,64 @@ export function initUI({
     const leftGroup = document.createElement("div");
     leftGroup.className = "pdf-viewer-info";
 
-    const backBtn = document.createElement("button");
-    backBtn.type = "button";
-    backBtn.className = "button button-light";
-    backBtn.textContent = "← Volver al carrusel";
-    backBtn.addEventListener("click", () => closeDetail());
+    if (!direct) {
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "button button-light button-sm";
+      backBtn.textContent = "← Volver a documentos";
+      backBtn.addEventListener("click", () => closeDetail());
+      leftGroup.appendChild(backBtn);
+    }
 
     const docHeading = document.createElement("h3");
     docHeading.className = "pdf-viewer-title";
     docHeading.textContent = item.titulo;
+    leftGroup.appendChild(docHeading);
 
-    leftGroup.append(backBtn, docHeading);
+    // Controles de navegación lámina por lámina
+    const pageControls = document.createElement("div");
+    pageControls.className = "pdf-page-controls";
+    pageControls.setAttribute("role", "group");
+    pageControls.setAttribute("aria-label", "Navegación de láminas");
+
+    const prevPageBtn = document.createElement("button");
+    prevPageBtn.type = "button";
+    prevPageBtn.className = "button button-light button-sm pdf-page-nav-btn";
+    prevPageBtn.setAttribute("aria-label", "Lámina anterior");
+    prevPageBtn.textContent = "‹ Anterior";
+    prevPageBtn.disabled = true;
+
+    const pageJumpLabel = document.createElement("label");
+    pageJumpLabel.className = "pdf-page-jump";
+
+    const pagePrefix = document.createElement("span");
+    pagePrefix.className = "pdf-page-jump-label";
+    pagePrefix.textContent = "Lámina";
+
+    const pageInput = document.createElement("input");
+    pageInput.type = "number";
+    pageInput.className = "pdf-page-input";
+    pageInput.min = "1";
+    pageInput.max = "1";
+    pageInput.value = "1";
+    pageInput.inputMode = "numeric";
+    pageInput.setAttribute("aria-label", "Número de lámina");
+    pageInput.disabled = true;
+
+    const pageTotalSpan = document.createElement("span");
+    pageTotalSpan.className = "pdf-page-total";
+    pageTotalSpan.textContent = "/ —";
+
+    pageJumpLabel.append(pagePrefix, pageInput, pageTotalSpan);
+
+    const nextPageBtn = document.createElement("button");
+    nextPageBtn.type = "button";
+    nextPageBtn.className = "button button-light button-sm pdf-page-nav-btn";
+    nextPageBtn.setAttribute("aria-label", "Lámina siguiente");
+    nextPageBtn.textContent = "Siguiente ›";
+    nextPageBtn.disabled = true;
+
+    pageControls.append(prevPageBtn, pageJumpLabel, nextPageBtn);
 
     const zoomControls = document.createElement("div");
     zoomControls.className = "detail-zoom-controls";
@@ -1527,50 +1663,284 @@ export function initUI({
     openNewTabLink.href = localPath;
     openNewTabLink.target = "_blank";
     openNewTabLink.rel = "noopener";
-    openNewTabLink.className = "button button-primary";
+    openNewTabLink.className = "button button-primary button-sm";
     openNewTabLink.textContent = "Abrir en pestaña nueva";
     rightGroup.append(zoomControls, openNewTabLink);
 
-    toolbar.append(leftGroup, rightGroup);
+    toolbar.append(leftGroup, pageControls, rightGroup);
 
     const viewport = document.createElement("div");
-    viewport.className = "detail-panzoom-viewport";
+    viewport.className = "detail-panzoom-viewport pdf-single-viewport";
 
     const pagesStage = document.createElement("div");
-    pagesStage.className = "detail-panzoom-content pdf-pages-stage";
+    pagesStage.className = "detail-panzoom-content pdf-single-stage";
 
     const loadingNotice = document.createElement("p");
     loadingNotice.className = "pdf-loading-state";
-    loadingNotice.textContent = "Cargando documento PDF…";
+    loadingNotice.textContent = "Cargando lámina 1…";
 
     viewport.append(pagesStage, loadingNotice);
     container.append(toolbar, viewport);
     contentItems.hidden = true;
     contentSection.appendChild(container);
     activePdfViewer = container;
+    activePdfDirect = Boolean(direct);
+
+    const MAX_CANVAS_DIM = 4096;
+    const ZOOM_RERENDER_DEBOUNCE_MS = 160;
+    let cancelled = false;
+    let loadingTask = null;
+    let pdfDoc = null;
+    let totalPages = 0;
+    let currentPage = 1;
+    let renderToken = 0;
+    let activeRenderTask = null;
+    let zoomRerenderTimer = null;
+    let resizeRerenderTimer = null;
+    let currentBaseW = 0;
+    let currentBaseH = 0;
+    let currentFitScale = 1;
+    let currentRenderedMultiplier = 1;
+    let currentMaxMultiplier = 1;
+
+    function cancelActiveRenderTask() {
+      if (activeRenderTask) {
+        try {
+          activeRenderTask.cancel();
+        } catch {
+          // Ignorar errores al cancelar render previo
+        }
+        activeRenderTask = null;
+      }
+    }
+
+    function clearPendingTimers() {
+      if (zoomRerenderTimer !== null) {
+        window.clearTimeout(zoomRerenderTimer);
+        zoomRerenderTimer = null;
+      }
+      if (resizeRerenderTimer !== null) {
+        window.clearTimeout(resizeRerenderTimer);
+        resizeRerenderTimer = null;
+      }
+    }
+
+    function updatePageControlsUI() {
+      const hasPages = totalPages > 0;
+      prevPageBtn.disabled = !hasPages || currentPage <= 1;
+      nextPageBtn.disabled = !hasPages || currentPage >= totalPages;
+      pageInput.disabled = !hasPages;
+      if (hasPages) {
+        pageInput.max = String(totalPages);
+        if (document.activeElement !== pageInput) {
+          pageInput.value = String(currentPage);
+        }
+        pageTotalSpan.textContent = `/ ${totalPages}`;
+      } else {
+        pageTotalSpan.textContent = "/ —";
+      }
+    }
+
+    function scheduleZoomRerender(nextScale) {
+      if (cancelled || !pdfDoc || !currentBaseW || !currentBaseH) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const desiredMultiplier = Math.min(dpr * nextScale, currentMaxMultiplier);
+      if (desiredMultiplier <= currentRenderedMultiplier * 1.18) return;
+      if (currentRenderedMultiplier >= currentMaxMultiplier - 0.01) return;
+
+      if (zoomRerenderTimer !== null) {
+        window.clearTimeout(zoomRerenderTimer);
+      }
+      zoomRerenderTimer = window.setTimeout(() => {
+        zoomRerenderTimer = null;
+        if (cancelled || activePdfViewer !== container || !pdfDoc) return;
+        const latestScale = activeDetailPanZoom?.getState?.().scale || nextScale;
+        const latestDesired = Math.min(dpr * latestScale, currentMaxMultiplier);
+        if (latestDesired > currentRenderedMultiplier * 1.15) {
+          void renderPage(currentPage, { targetMultiplier: latestDesired, resetView: false });
+        }
+      }, ZOOM_RERENDER_DEBOUNCE_MS);
+    }
 
     activeDetailPanZoom = createDetailPanZoom({
       viewport,
       content: pagesStage,
       zoomLabel: zoomLevel,
-      alignTopOnOverflow: true
+      alignTopOnOverflow: false,
+      onScaleChange: (nextScale) => scheduleZoomRerender(nextScale)
+    });
+
+    async function renderPage(pageNum, { targetMultiplier = null, resetView = true } = {}) {
+      if (cancelled || !pdfDoc || activePdfViewer !== container) return;
+      const safePage = Math.max(1, Math.min(totalPages, Math.round(Number(pageNum) || 1)));
+      const token = ++renderToken;
+
+      if (resetView && zoomRerenderTimer !== null) {
+        window.clearTimeout(zoomRerenderTimer);
+        zoomRerenderTimer = null;
+      }
+      cancelActiveRenderTask();
+
+      currentPage = safePage;
+      updatePageControlsUI();
+
+      if (resetView) {
+        loadingNotice.textContent = `Cargando lámina ${safePage} de ${totalPages}…`;
+        loadingNotice.hidden = false;
+      }
+
+      try {
+        const page = await pdfDoc.getPage(safePage);
+        if (cancelled || token !== renderToken || activePdfViewer !== container) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        let fitScale = currentFitScale;
+        let baseW = currentBaseW;
+        let baseH = currentBaseH;
+
+        if (resetView || !baseW || !baseH) {
+          const vw = Math.max(240, viewport.clientWidth || 900);
+          const vh = Math.max(200, viewport.clientHeight || 620);
+          fitScale = Math.min((vw - 24) / baseViewport.width, (vh - 24) / baseViewport.height);
+          fitScale = Math.max(0.05, fitScale);
+          baseW = Math.max(1, Math.round(baseViewport.width * fitScale));
+          baseH = Math.max(1, Math.round(baseViewport.height * fitScale));
+          currentFitScale = fitScale;
+          currentBaseW = baseW;
+          currentBaseH = baseH;
+          currentMaxMultiplier = Math.max(1, MAX_CANVAS_DIM / Math.max(baseW, baseH));
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const requestedMult = Number.isFinite(targetMultiplier) && targetMultiplier > 0
+          ? targetMultiplier
+          : dpr;
+        const clampedMult = Math.max(1, Math.min(requestedMult, currentMaxMultiplier));
+        const renderViewport = page.getViewport({ scale: fitScale * clampedMult });
+
+        const offscreenCanvas = document.createElement("canvas");
+        offscreenCanvas.className = "pdf-page-canvas";
+        offscreenCanvas.width = Math.max(1, Math.floor(renderViewport.width));
+        offscreenCanvas.height = Math.max(1, Math.floor(renderViewport.height));
+        offscreenCanvas.style.width = `${baseW}px`;
+        offscreenCanvas.style.height = `${baseH}px`;
+
+        const ctx = offscreenCanvas.getContext("2d", { alpha: false });
+        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+        activeRenderTask = task;
+
+        await task.promise;
+        if (activeRenderTask === task) activeRenderTask = null;
+        if (cancelled || token !== renderToken || activePdfViewer !== container) return;
+
+        pagesStage.replaceChildren(offscreenCanvas);
+        loadingNotice.hidden = true;
+        currentRenderedMultiplier = clampedMult;
+
+        if (resetView && activeDetailPanZoom) {
+          activeDetailPanZoom.setBaseSize(baseW, baseH);
+          activeDetailPanZoom.reset();
+        }
+      } catch (err) {
+        if (cancelled || token !== renderToken || err?.name === "RenderingCancelledException") return;
+        console.error(`Error al renderizar lámina ${safePage} del PDF:`, err);
+        loadingNotice.textContent = `⚠ No se pudo renderizar la lámina ${safePage}.`;
+        loadingNotice.hidden = false;
+      }
+    }
+
+    function goToPage(pageNum) {
+      if (!pdfDoc || totalPages <= 0) return false;
+      const target = Math.max(1, Math.min(totalPages, Math.round(Number(pageNum) || 1)));
+      if (target === currentPage && pagesStage.childElementCount > 0) {
+        pageInput.value = String(currentPage);
+        return false;
+      }
+      void renderPage(target, { resetView: true });
+      return true;
+    }
+
+    function nextPage() {
+      if (!pdfDoc || currentPage >= totalPages) return false;
+      return goToPage(currentPage + 1);
+    }
+
+    function prevPage() {
+      if (!pdfDoc || currentPage <= 1) return false;
+      return goToPage(currentPage - 1);
+    }
+
+    function commitPageInput() {
+      const parsed = Number.parseInt(pageInput.value, 10);
+      if (Number.isFinite(parsed)) {
+        goToPage(parsed);
+      } else {
+        pageInput.value = String(currentPage);
+      }
+    }
+
+    prevPageBtn.addEventListener("click", () => prevPage());
+    nextPageBtn.addEventListener("click", () => nextPage());
+    pageInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitPageInput();
+        pageInput.blur();
+      }
+    });
+    pageInput.addEventListener("change", commitPageInput);
+    pageInput.addEventListener("blur", () => {
+      if (Number.parseInt(pageInput.value, 10) !== currentPage) {
+        commitPageInput();
+      }
     });
 
     zoomInBtn.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(1.25, 0.5, 0.5));
     zoomOutBtn.addEventListener("click", () => activeDetailPanZoom?.zoomBy?.(0.8, 0.5, 0.5));
     zoomResetBtn.addEventListener("click", () => activeDetailPanZoom?.reset?.());
 
+    const handleViewportResize = () => {
+      if (cancelled || !pdfDoc || activePdfViewer !== container) return;
+      if (resizeRerenderTimer !== null) window.clearTimeout(resizeRerenderTimer);
+      resizeRerenderTimer = window.setTimeout(() => {
+        resizeRerenderTimer = null;
+        if (cancelled || !pdfDoc || activePdfViewer !== container) return;
+        const state = activeDetailPanZoom?.getState?.();
+        if (!state || state.scale <= 1.05) {
+          void renderPage(currentPage, { resetView: true });
+        } else {
+          activeDetailPanZoom?.refreshBounds?.();
+        }
+      }, 180);
+    };
+    window.addEventListener("resize", handleViewportResize);
+
+    activePdfSession = {
+      nextPage,
+      prevPage,
+      goToPage,
+      getPageInfo: () => (totalPages > 0 ? { currentPage, totalPages } : null)
+    };
+
     syncDetailModeUI(true);
 
-    let cancelled = false;
-    let loadingTask = null;
     activePdfCancel = () => {
       cancelled = true;
+      clearPendingTimers();
+      window.removeEventListener("resize", handleViewportResize);
+      cancelActiveRenderTask();
       try {
         loadingTask?.destroy?.();
       } catch {
         // Ignorar errores al cancelar carga PDF
       }
+      try {
+        pdfDoc?.destroy?.();
+      } catch {
+        // Ignorar errores al liberar documento PDF
+      }
+      pdfDoc = null;
     };
 
     (async () => {
@@ -1579,47 +1949,16 @@ export function initUI({
         if (cancelled || activePdfViewer !== container) return;
 
         loadingTask = pdfjsLib.getDocument({ url: localPath });
-        const pdfDoc = await loadingTask.promise;
+        const loadedDoc = await loadingTask.promise;
         if (cancelled || activePdfViewer !== container) {
-          pdfDoc?.destroy?.();
+          loadedDoc?.destroy?.();
           return;
         }
 
-        loadingNotice.remove();
-        const targetDisplayWidth = Math.max(320, Math.min((viewport.clientWidth || 900) - 32, 920));
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const renderMultiplier = dpr * 1.5;
-
-        for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
-          if (cancelled || activePdfViewer !== container) break;
-
-          const page = await pdfDoc.getPage(pageNum);
-          if (cancelled || activePdfViewer !== container) break;
-
-          const baseViewport = page.getViewport({ scale: 1 });
-          const displayScale = targetDisplayWidth / baseViewport.width;
-          const cssViewport = page.getViewport({ scale: displayScale });
-          const renderViewport = page.getViewport({ scale: displayScale * renderMultiplier });
-
-          const canvas = document.createElement("canvas");
-          canvas.className = "pdf-page-canvas";
-          canvas.width = Math.max(1, Math.floor(renderViewport.width));
-          canvas.height = Math.max(1, Math.floor(renderViewport.height));
-          canvas.style.width = `${Math.round(cssViewport.width)}px`;
-          canvas.style.height = `${Math.round(cssViewport.height)}px`;
-
-          const ctx = canvas.getContext("2d", { alpha: false });
-          pagesStage.appendChild(canvas);
-          await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
-
-          if (cancelled || activePdfViewer !== container) break;
-
-          if (pageNum === 1) {
-            activeDetailPanZoom?.reset?.();
-          } else {
-            activeDetailPanZoom?.refreshBounds?.();
-          }
-        }
+        pdfDoc = loadedDoc;
+        totalPages = Math.max(1, pdfDoc.numPages || 1);
+        updatePageControlsUI();
+        await renderPage(1, { resetView: true });
       } catch (err) {
         if (cancelled || activePdfViewer !== container) return;
         console.error("Error al renderizar PDF con pdf.js:", err);
@@ -1773,13 +2112,6 @@ export function initUI({
     });
   }
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && activePdfViewer && !imageViewer?.open) {
-      e.preventDefault();
-      closeDetail();
-    }
-  });
-
   webcam?.addEventListener("error", () => {
     if (webcam.srcObject) {
       showError();
@@ -1811,15 +2143,16 @@ export function initUI({
     openImageViewer,
     openPdfViewer,
     closeDetail,
+    nextDetailPage: () => activePdfSession?.nextPage?.() ?? false,
+    prevDetailPage: () => activePdfSession?.prevPage?.() ?? false,
+    goToDetailPage: (page) => activePdfSession?.goToPage?.(page) ?? false,
+    getDetailPageInfo: () => activePdfSession?.getPageInfo?.() ?? null,
     panDetail: (dx, dy) => activeDetailPanZoom?.panByFraction?.(dx, dy),
     zoomDetail: (factor, cx, cy) => activeDetailPanZoom?.zoomBy?.(factor, cx, cy),
     nextCarousel: () => activeCarousel?.next?.(),
     prevCarousel: () => activeCarousel?.prev?.(),
     openCurrentCarousel: () => activeCarousel?.openCurrent?.(),
     isDetailOpen: () => Boolean(activePdfViewer || imageViewer?.open),
-    getMode: () => {
-      if (activePdfViewer || imageViewer?.open) return "detail";
-      return currentSection === "documentacion" ? "carousel" : "model";
-    }
+    getMode: getCurrentMode
   };
 }

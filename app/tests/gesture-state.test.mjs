@@ -49,7 +49,8 @@ function makeHand({
     fist = false,
     fingerStates = null, // Array opcional de 4 elementos: "flexed" | "extended" | "intermediate"
     thumbPos = null,
-    handednessScore = undefined
+    handednessScore = undefined,
+    categoryName = null
 } = {}) {
     const baseWristX = wristX ?? palmX;
     const baseWristY = wristY ?? (palmY + 0.22);
@@ -123,6 +124,7 @@ function makeHand({
     if (handednessScore !== undefined) {
         hand.handednessScore = handednessScore;
     }
+    if (categoryName) hand.categoryName = categoryName;
 
     return hand;
 }
@@ -132,7 +134,7 @@ console.log("Iniciando pruebas exhaustivas de gesture-state (1 mano abierta=rota
 // -------------------------------------------------------------
 // 0. Verificación de constantes expuestas y umbrales de MediaPipe
 // -------------------------------------------------------------
-assert.equal(NUM_HANDS, 2, "NUM_HANDS en MediaPipe debe ser 2");
+assert.equal(NUM_HANDS, 4, "NUM_HANDS en MediaPipe debe permitir filtrar hasta 4 manos");
 assert.equal(DETECTION_INTERVAL_MS, 25, "DETECTION_INTERVAL_MS debe ser 25 ms");
 assert.ok(
     MIN_HAND_DETECTION_CONFIDENCE >= 0.6 && MIN_HAND_DETECTION_CONFIDENCE <= 0.7,
@@ -657,9 +659,9 @@ for (let i = 0; i < 5; i++) {
 }
 
 // Reentrada: descarta 2 frames sin salto
-const re1 = autoGesture.update({ hands: [makeHand({ palmX: 0.78 })], deltaSeconds: 0.025 });
-const re2 = autoGesture.update({ hands: [makeHand({ palmX: 0.80 })], deltaSeconds: 0.025 });
-const re3 = autoGesture.update({ hands: [makeHand({ palmX: 0.83 })], deltaSeconds: 0.025 });
+const re1 = autoGesture.update({ hands: [makeHand({ palmX: 0.38 })], deltaSeconds: 0.025 });
+const re2 = autoGesture.update({ hands: [makeHand({ palmX: 0.40 })], deltaSeconds: 0.025 });
+const re3 = autoGesture.update({ hands: [makeHand({ palmX: 0.43 })], deltaSeconds: 0.025 });
 assert.equal(re1.reentryStabilizing, true);
 assert.equal(re1.rotationY, 0);
 assert.equal(re2.reentryStabilizing, true);
@@ -731,13 +733,13 @@ assert.equal(autoGesture.getMode(), "carousel");
 
 const smallBgHand = makeHand({ palmX: 0.20, scale: 0.6, pinch: 0.85 });
 state = autoGesture.update({ hands: [smallBgHand, makeHand({ palmX: 0.65, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
-state = autoGesture.update({ hands: [smallBgHand, makeHand({ palmX: 0.32, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
+state = autoGesture.update({ hands: [smallBgHand, makeHand({ palmX: 0.34, scale: 1.1, pinch: 0.85 })], deltaSeconds: 0.05 });
 assert.equal(state.mode, "carousel");
 assert.equal(state.gestures.length, 1);
 assert.equal(state.gestures[0].type, "swipe");
 assert.equal(state.gestures[0].direction, "right");
 
-state = autoGesture.update({ hands: [makeHand({ palmX: 0.7 })], deltaSeconds: 0.05 });
+state = autoGesture.update({ hands: [makeHand({ palmX: 0.58 })], deltaSeconds: 0.05 });
 assert.equal(state.gestures.filter((g) => g.type === "swipe").length, 0, "El retorno no debe disparar otro swipe");
 const slowSwipe = createGestureState({ initialMode: "carousel" });
 slowSwipe.update({ hands: [makeHand({ palmX: 0.3 })], deltaSeconds: 0.05 });
@@ -780,5 +782,44 @@ assert.doesNotThrow(() => {
     resilient.update({ hands: [null, undefined], deltaSeconds: NaN });
     resilient.update({ hands: [[{ x: NaN, y: NaN }], [{ x: Infinity, y: -Infinity }]], deltaSeconds: -1 });
 });
+
+// 10. Bloqueo de operador y navegación de páginas en modo detail.
+const near = makeHand({ palmX: 0.48, scale: 1.5, fist: true, categoryName: "Right" });
+const nearPartner = makeHand({ palmX: 0.68, scale: 1.35, fist: true, categoryName: "Left" });
+const far = makeHand({ palmX: 0.88, scale: 0.65, fist: true, categoryName: "Left" });
+const operatorGesture = createGestureState();
+let op;
+for (let i = 0; i < 3; i++) op = operatorGesture.update({ hands: [far, near, nearPartner], handednesses: [[{ categoryName: "Left", score: 0.9 }], [{ categoryName: "Right", score: 0.9 }], [{ categoryName: "Left", score: 0.9 }]], deltaSeconds: 0.025 });
+assert.equal(op.activeHands.length, 2, "La pareja cercana válida controla el gesto de dos manos");
+assert.ok(op.activeHands.every((hand) => palmSize(hand) > 0.2), "Las manos lejanas se filtran frente a la pareja cercana");
+const sameSide = selectValidHands([makeHand({ palmX: 0.3, scale: 1.3 }), makeHand({ palmX: 0.7, scale: 1.2 })], { handednesses: [[{ categoryName: "Right", score: 0.9 }], [{ categoryName: "Right", score: 0.9 }]] });
+assert.equal(sameSide.length, 1, "Dos detecciones Right de personas distintas no forman pareja");
+const newcomer = makeHand({ palmX: 1.1, scale: 1.3, fist: true, categoryName: "Left" });
+op = operatorGesture.update({ hands: [newcomer], deltaSeconds: 0.1 });
+assert.ok(op.activeHands.length === 0 || Math.abs(palmCenter(op.activeHands[0]).x - palmCenter(near).x) < 0.1, "El operador nuevo se ignora durante el bloqueo");
+for (let i = 0; i < 11; i++) op = operatorGesture.update({ hands: [newcomer], deltaSeconds: 0.1 });
+assert.ok(op.activeHands.length === 1 && Math.abs(palmCenter(op.activeHands[0]).x - palmCenter(newcomer).x) < 0.1, "Tras vencer la gracia, el nuevo operador toma el control");
+
+function detailSwipe(startX, endX, startY = 0.45, endY = startY) {
+    const detail = createGestureState({ initialMode: "detail" });
+    detail.update({ hands: [makeHand({ palmX: startX, palmY: startY })], deltaSeconds: 0.05 });
+    return detail.update({ hands: [makeHand({ palmX: endX, palmY: endY })], deltaSeconds: 0.1 }).gestures;
+}
+let detailEvents = detailSwipe(0.5, 0.63);
+assert.ok(detailEvents.some((event) => event.type === "detail-page" && event.direction === "next"));
+assert.equal(detailEvents.some((event) => event.type === "detail-close"), false);
+detailEvents = detailSwipe(0.63, 0.5);
+assert.ok(detailEvents.some((event) => event.type === "detail-page" && event.direction === "prev"));
+detailEvents = detailSwipe(0.5, 0.51, 0.4, 0.62);
+assert.ok(detailEvents.some((event) => event.type === "detail-close"));
+const detailPan = createGestureState({ initialMode: "detail" });
+detailPan.update({ hands: [makeHand({ palmX: 0.45, fist: true })], deltaSeconds: 0.05 });
+detailEvents = detailPan.update({ hands: [makeHand({ palmX: 0.49, fist: true })], deltaSeconds: 0.05 }).gestures;
+assert.ok(detailEvents.some((event) => event.type === "detail-pan"), "Puño y movimiento conserva el paneo del detalle");
+const detailZoom = createGestureState({ initialMode: "detail" });
+let detailZoomState;
+for (let i = 0; i < 4; i++) detailZoomState = detailZoom.update({ hands: [makeHand({ palmX: 0.4, fist: true }), makeHand({ palmX: 0.6, fist: true })], deltaSeconds: 0.05 });
+detailZoomState = detailZoom.update({ hands: [makeHand({ palmX: 0.36, fist: true }), makeHand({ palmX: 0.64, fist: true })], deltaSeconds: 0.05 });
+assert.ok(detailZoomState.gestures.some((event) => event.type === "detail-zoom"), "Dos puños conservan el zoom del detalle");
 
 console.log("gesture-state tests: TODOS LOS TESTS PASARON EXITOSAMENTE (OK).");
